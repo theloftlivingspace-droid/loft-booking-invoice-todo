@@ -765,6 +765,16 @@ function _namesMatchIgnoringOrder_(guestName, title) {
   return guestWords.every(w => titleWords.has(w));
 }
 
+/**
+ * Same name guard the invoice matchers always used, but also accepts any previous
+ * name of the booking (candidate.aliases, from guest_aliases_v1) — payouts keep the
+ * guest's ORIGINAL name after a Booking.com name modification.
+ */
+function _guestMatchesCandidate_(invGuest, candidate) {
+  const names = [candidate.guest].concat(candidate.aliases || []);
+  return names.some(n => _namesMatchIgnoringOrder_(invGuest, n) || _namesMatchIgnoringOrder_(n, invGuest));
+}
+
 function _findBookingIdByGuestNameAndDate_(html, guestName, checkinDate) {
   html = String(html || '');
   const blockRe = /\{\s*title:\s*'((?:[^'\\]|\\.)*)'[\s\S]*?start:\s*'([^']*)'[\s\S]*?url:\s*'([^']*)'\s*\}/g;

@@ -29,6 +29,10 @@ const PAYOUT_STATUSES_FOR_INVOICE = [
 
 const PROP_KEY_BOOKING_DONE = 'booking_done_v1';
 const PROP_KEY_INVOICE_DONE = 'invoice_done_v1';
+// resId -> [previous guest names]. A guest can be renamed after booking (e.g. Booking.com
+// "Reservation Modification" email), while the payout/bank row keeps the ORIGINAL name — without
+// this the invoice name-guard never matches and no invoice/receipt is created (Huangfu Zifu, 2026-12-03).
+const PROP_KEY_GUEST_ALIASES = 'guest_aliases_v1';
 const PROP_KEY_BOOKING_SEEN = 'booking_seen_v1';
 const PROP_KEY_INVOICE_SEEN = 'invoice_seen_v1';
 // invoiceKey -> "aptBookingId:invoiceId" (compact — same 9KB Script Properties
@@ -1354,7 +1358,7 @@ function fillInvoiceApartmenteryBookingIdsFallback_(bookingItems, invoiceItems) 
   bookingItems.forEach(b => {
     if (!b.apartmenteryBookingId) return;
     (b.matchKeys || []).forEach(k => {
-      if (!keyToAptBookingId[k]) keyToAptBookingId[k] = { aptBookingId: b.apartmenteryBookingId, guest: b.guest };
+      if (!keyToAptBookingId[k]) keyToAptBookingId[k] = { aptBookingId: b.apartmenteryBookingId, guest: b.guest, aliases: b.guestAliases || [] };
     });
   });
   invoiceItems.forEach(inv => {
@@ -1362,8 +1366,7 @@ function fillInvoiceApartmenteryBookingIdsFallback_(bookingItems, invoiceItems) 
     for (const k of (inv.matchKeys || [])) {
       const candidate = keyToAptBookingId[k];
       if (!candidate) continue;
-      if (!_namesMatchIgnoringOrder_(inv.guest, candidate.guest) &&
-          !_namesMatchIgnoringOrder_(candidate.guest, inv.guest)) {
+      if (!_guestMatchesCandidate_(inv.guest, candidate)) {
         continue;
       }
       inv.apartmenteryBookingId = candidate.aptBookingId;
@@ -1553,6 +1556,7 @@ function getBookingToAdd_(ss, todayStr) {
   const idx = indexMap_(header, ['เลขห้อง', 'ชื่อแขก', 'เช็คอิน', 'เช็คเอาท์', 'Channel', 'ResId', 'Note', 'Apartmentery Booking ID', 'Adults', 'Children', 'Guests']);
 
   const doneMap = getProp_(PROP_KEY_BOOKING_DONE);
+  const aliasMap = getProp_(PROP_KEY_GUEST_ALIASES);
   const seenMap = getProp_(PROP_KEY_BOOKING_SEEN);
   let seenChanged = false;
 
@@ -1579,7 +1583,9 @@ function getBookingToAdd_(ss, todayStr) {
       note: String(r[idx.Note] || ''),
       firstSeen, isNewToday,
       done: !!doneMap[resId],
-      matchKeys: makeMatchKeys_(guest, checkin, room),
+      guestAliases: aliasMap[resId] || [],
+      matchKeys: makeMatchKeys_(guest, checkin, room)
+        .concat([].concat(...(aliasMap[resId] || []).map(a => makeMatchKeys_(a, checkin, room)))),
       apartmenteryBookingId: String(r[idx['Apartmentery Booking ID']] || '').trim(),
     };
   });
@@ -2613,6 +2619,18 @@ function pushToGithub() {
 
   Logger.log('✅ Pushed ' + treeItems.length + ' files to GitHub: ' + newCommitSha);
   return newCommitSha;
+}
+
+/** Remember a booking's previous guest name(s) so payout/invoice matching still recognises it. Idempotent. */
+function addGuestAlias_(resId, oldName) {
+  const map = getProp_(PROP_KEY_GUEST_ALIASES);
+  const list = map[resId] || [];
+  const norm = x => String(x || '').toLowerCase().replace(/\s+/g, ' ').trim();
+  if (!norm(oldName) || list.some(a => norm(a) === norm(oldName))) return false;
+  list.push(String(oldName).trim());
+  map[resId] = list;
+  setProp_(PROP_KEY_GUEST_ALIASES, map);
+  return true;
 }
 
 function getProp_(key) {
