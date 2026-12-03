@@ -789,7 +789,7 @@ function autoCreateApartmenteryInvoicesAndReceipts() {
   bookingItems.forEach(b => {
     const aptId = getApartmenteryBookingId_(b.resId);
     if (!aptId) return;
-    (b.matchKeys || []).forEach(k => { if (!keyToResId[k]) keyToResId[k] = { resId: b.resId, guest: b.guest }; });
+    (b.matchKeys || []).forEach(k => { if (!keyToResId[k]) keyToResId[k] = { resId: b.resId, guest: b.guest, aliases: b.guestAliases || [] }; });
   });
 
   const result = { created: 0, skipped: 0, sessionExpired: false, errors: [] };
@@ -813,8 +813,7 @@ function autoCreateApartmenteryInvoicesAndReceipts() {
       // yet and so wasn't in this index under her own name key. Guard
       // against this by requiring the candidate's guest name to actually
       // resemble the invoice item's guest before accepting the match.
-      if (!_namesMatchIgnoringOrder_(inv.guest, candidate.guest) &&
-          !_namesMatchIgnoringOrder_(candidate.guest, inv.guest)) {
+      if (!_guestMatchesCandidate_(inv.guest, candidate)) {
         continue;
       }
       resId = candidate.resId;
@@ -921,7 +920,7 @@ function backfillApartmenteryInvoiceIds(maxItems) {
   bookingItems.forEach(b => {
     const aptId = getApartmenteryBookingId_(b.resId);
     if (!aptId) return;
-    (b.matchKeys || []).forEach(k => { if (!keyToResId[k]) keyToResId[k] = { resId: b.resId, guest: b.guest }; });
+    (b.matchKeys || []).forEach(k => { if (!keyToResId[k]) keyToResId[k] = { resId: b.resId, guest: b.guest, aliases: b.guestAliases || [] }; });
   });
 
   // Every invoiceId already on record anywhere (forward-created or backfilled
@@ -956,8 +955,7 @@ function backfillApartmenteryInvoiceIds(maxItems) {
     for (const k of (inv.matchKeys || [])) {
       const candidate = keyToResId[k];
       if (!candidate) continue;
-      if (!_namesMatchIgnoringOrder_(inv.guest, candidate.guest) &&
-          !_namesMatchIgnoringOrder_(candidate.guest, inv.guest)) {
+      if (!_guestMatchesCandidate_(inv.guest, candidate)) {
         continue;
       }
       resId = candidate.resId;
@@ -1053,7 +1051,7 @@ function reportStuckApartmenteryInvoices(maxItems) {
   bookingItems.forEach(b => {
     const aptId = getApartmenteryBookingId_(b.resId);
     if (!aptId) return;
-    (b.matchKeys || []).forEach(k => { if (!keyToResId[k]) keyToResId[k] = { resId: b.resId, guest: b.guest }; });
+    (b.matchKeys || []).forEach(k => { if (!keyToResId[k]) keyToResId[k] = { resId: b.resId, guest: b.guest, aliases: b.guestAliases || [] }; });
   });
 
   const alreadyAssignedIds = {};
@@ -1085,8 +1083,7 @@ function reportStuckApartmenteryInvoices(maxItems) {
     for (const k of (inv.matchKeys || [])) {
       const candidate = keyToResId[k];
       if (!candidate) continue;
-      if (!_namesMatchIgnoringOrder_(inv.guest, candidate.guest) &&
-          !_namesMatchIgnoringOrder_(candidate.guest, inv.guest)) {
+      if (!_guestMatchesCandidate_(inv.guest, candidate)) {
         continue;
       }
       resId = candidate.resId;
