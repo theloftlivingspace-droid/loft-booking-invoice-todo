@@ -20,7 +20,11 @@
  *      branch/unit ids.
  *   2. Put one apartment unit's ids into DISCOVER_RENT_ below (BRANCH_ID, UNIT_ID)
  *      and run discoverRentInvoicesForUnit().
- *   3. Paste the relevant log lines back (names can be blanked out).
+ *   3. (optional, no ids needed) Put one room's public invoice link
+ *      (aprty.co/i/...) into DISCOVER_RENT_.INVOICE_LINK and run
+ *      discoverInvoiceLink() -> shows whether the link reveals the invoice /
+ *      booking / unit ids and whether the page says paid or unpaid.
+ *   4. Paste the relevant log lines back (names can be blanked out).
  *
  * Remove this file once the receipt automation is built.
  * -----------------------------------------------------------------------
@@ -29,7 +33,8 @@
 const DISCOVER_RENT_ = {
   BRANCH_ID: '',   // fill after step 1
   UNIT_ID: '',     // fill after step 1
-  MAX_BOOKINGS: 4  // newest N bookings of the unit to inspect
+  MAX_BOOKINGS: 4, // newest N bookings of the unit to inspect
+  INVOICE_LINK: '' // e.g. 'https://aprty.co/i/xxxx' (copy from Billing Console -> จัดการห้อง)
 };
 
 /** Step 1: list branch ids and unit ids visible to the stored session. */
@@ -108,4 +113,46 @@ function discoverRentInvoicesForUnit() {
     });
     if (!n) Logger.log('    (0 invoice rows parsed)');
   });
+}
+
+/**
+ * Step 3 (optional): follow a public invoice link and log what it reveals.
+ * Plain GETs, NO session cookie sent (public link), redirects followed by hand
+ * so every hop is visible. Logs ids, status words and the amount only —
+ * not the page body, so no tenant details end up in the log.
+ */
+function discoverInvoiceLink() {
+  var url = DISCOVER_RENT_.INVOICE_LINK;
+  if (!url) { Logger.log('Fill DISCOVER_RENT_.INVOICE_LINK first.'); return; }
+
+  var finalHtml = '';
+  for (var hop = 0; hop < 6; hop++) {
+    var res = UrlFetchApp.fetch(url, { method: 'get', followRedirects: false, muteHttpExceptions: true });
+    var code = res.getResponseCode();
+    var loc = res.getHeaders()['Location'] || res.getHeaders()['location'] || '';
+    Logger.log('hop ' + hop + ': HTTP ' + code + ' ' + url + (loc ? '  -> ' + loc : ''));
+    if (code >= 300 && code < 400 && loc) {
+      url = loc.indexOf('http') === 0 ? loc : (url.match(/^https?:\/\/[^\/]+/)[0] + loc);
+      continue;
+    }
+    finalHtml = res.getContentText();
+    break;
+  }
+  if (!finalHtml) { Logger.log('no final page body'); return; }
+
+  function ids(re) {
+    var out = {}, m;
+    while ((m = re.exec(finalHtml)) !== null) out[m[1]] = true;
+    return Object.keys(out).slice(0, 5).join(',') || '-';
+  }
+  Logger.log('final url: ' + url);
+  Logger.log('branch ids: ' + ids(/\/branch\/(\d+)/g));
+  Logger.log('unit ids: ' + ids(/\/unit\/(\d+)/g));
+  Logger.log('booking ids: ' + ids(/\/booking\/(\d+)/g));
+  Logger.log('invoice ids: ' + ids(/\/invoice\/(\d+)/g));
+  Logger.log('receipt ids: ' + ids(/\/receipt\/(\d+)/g));
+  var words = ['ชำระแล้ว', 'ค้างชำระ', 'รอชำระ', 'ใบเสร็จ', 'PAID', 'Paid', 'Unpaid', 'Receipt'];
+  Logger.log('status words present: ' + (words.filter(function (w) { return finalHtml.indexOf(w) !== -1; }).join(', ') || '-'));
+  var amt = finalHtml.match(/([\d,]+\.\d{2})/);
+  Logger.log('first amount on page: ' + (amt ? amt[1] : '-') + ' | page length: ' + finalHtml.length);
 }
