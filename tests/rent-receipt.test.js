@@ -1,0 +1,56 @@
+// Run: node tests/rent-receipt.test.js   (GAS file loaded in a vm sandbox; only pure helpers are exercised)
+const fs = require('fs'), vm = require('vm'), assert = require('assert');
+const ctx = {};
+vm.createContext(ctx);
+vm.runInContext(fs.readFileSync(__dirname + '/../RentReceipt.gs', 'utf8'), ctx);
+const { rentReceiptHostAllowed_: hostOk, parseRentInvoicePublicPage_: parse, parseUnitBookingIds_: bookings, evaluateRentRoom_: evalRoom } = ctx;
+
+// ---- host allow-list (SSRF guard)
+assert.ok(hostOk('https://aprty.co/i/abc'));
+assert.ok(hostOk('https://apartmentery.com/i/Dee7YK5am'));
+assert.ok(!hostOk('http://aprty.co/i/abc'));
+assert.ok(!hostOk('https://aprty.co.evil.com/i/abc'));
+assert.ok(!hostOk('https://evil.com/?https://aprty.co/'));
+assert.ok(!hostOk('https://user@aprty.co/i/x'));
+assert.ok(!hostOk(''));
+
+// ---- public invoice page (shape of the real page for room 310)
+const html = `<html><head><title>apartmentery - อพาร์ทเม้นท์เทอรี่</title>
+<meta property="og:title" content="ใบแจ้งหนี้ ห้อง 310 – 4,272.00 บาท"></head><body>
+<h3>ใบแจ้งหนี้ (Invoice)</h3>
+<p>ห้อง (Unit) : 310</p>
+<p>หมายเลขใบแจ้งหนี้ (Invoice Number) : <b>IVB051672612010028</b></p>
+<table><tr><td>รวมทั้งหมด (Total)</td><td><b>4,272.00</b></td></tr></table></body></html>`;
+const p = parse(html);
+assert.deepStrictEqual({ ...p }, { invoiceNo: 'IVB051672612010028', room: '310', total: 4272, looksPaid: false });
+assert.strictEqual(parse('<html>not an invoice</html>'), null);
+assert.strictEqual(parse(''), null);
+assert.strictEqual(parse(html.replace('IVB051672612010028', 'XX')), null); // no invoice number -> unreadable
+assert.strictEqual(parse(html.replace('</body>', '<p>ชำระแล้ว</p></body>')).looksPaid, true);
+
+// ---- booking ids from the unit's calendar
+const cal = `events: [
+ { title: 'A', start: '2024-04-01', end: '2024-04-02', url: '/user/branch/5167/unit/1/booking/111/edit' },
+ { title: 'B', start: '2026-06-01', end: '2026-06-02', url: '/user/branch/5167/unit/1/booking/222/edit' },
+ { title: 'B again', start: '2026-07-01', end: '2026-07-02', url: '/user/branch/5167/unit/1/booking/222' }]`;
+const b = bookings(cal);
+assert.strictEqual(JSON.stringify(b.map(x => x.id)), '["222","111"]'); // de-duplicated, newest first
+assert.strictEqual(bookings('nothing').length, 0);
+
+// ---- decision per room
+const room = { roomNumber: '310', invoiceLink: 'https://apartmentery.com/i/Dee7YK5am', amount: 4272 };
+assert.deepStrictEqual({ ...evalRoom(room, p, false) }, { ok: true });
+assert.strictEqual(evalRoom(room, null, false).reason, 'public_page_unreadable');
+assert.ok(evalRoom({ ...room, roomNumber: '311' }, p, false).reason.startsWith('room_mismatch'));
+assert.ok(evalRoom({ ...room, amount: 4000 }, p, false).reason.startsWith('amount_mismatch'));
+assert.strictEqual(evalRoom(room, { ...p, looksPaid: true }, false).reason, 'invoice_already_paid');
+assert.strictEqual(evalRoom(room, p, true).reason, 'already_receipted_by_this_system');
+
+// ---- unit map sanity (spot checks against Apartmentery list_units, 2026-12-10)
+const U = vm.runInContext('RENT_RECEIPT_UNIT_IDS', ctx);
+assert.strictEqual(Object.keys(U).length, 75); // branch 5167 has 75 units
+assert.strictEqual(U['310'], '121652'); assert.strictEqual(U['408'], '121666'); assert.strictEqual(U['514'], '121688');
+assert.strictEqual(U['103'], '121615'); assert.strictEqual(U['300'], '121642'); assert.strictEqual(U['209'], '121635');
+assert.strictEqual(U['109'], undefined);
+
+console.log('rent-receipt tests passed (' + Object.keys(U).length + ' units mapped)');

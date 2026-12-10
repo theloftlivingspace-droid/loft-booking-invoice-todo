@@ -108,6 +108,9 @@ function doPost(e) {
     if (action === 'moveGuestRoom') {
       return jsonResponse_(moveGuestRoom_(body));
     }
+    if (action === 'rentReceipt') {
+      return jsonResponse_(processRentReceipts_(body));
+    }
 
     return jsonResponse_({ ok: false, error: 'Unknown POST action: ' + action });
   } catch (err) {

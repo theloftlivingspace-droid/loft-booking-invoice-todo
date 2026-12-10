@@ -1,0 +1,264 @@
+/**
+ * RentReceipt.gs
+ * -----------------------------------------------------------------------
+ * Create the Apartmentery RECEIPT for monthly apartment rent when the admin
+ * presses "ยืนยัน" on a slip in hotel-line-bot's Billing Console.
+ *
+ * Monthly rent invoices already exist in Apartmentery (branch 5167 "ณัฐนาฏ").
+ * The console stores, per room, the PUBLIC invoice link of the current month
+ * (column "ลิงก์สาธารณะ" of the monthly Excel upload). We use that link as the key:
+ *   link -> public invoice page -> invoice number / room / total
+ *        -> unit id (fixed map below, cross-checked against the page)
+ *        -> booking + invoice ids (found by looking for the invoice number
+ *           on the unit's invoice pages)
+ *        -> createApartmenteryReceipt()
+ *
+ * SAFETY (a wrong receipt is hard to undo):
+ *   - default mode is 'preview': nothing is written to Apartmentery.
+ *   - 'create' only runs if Script Property RENT_RECEIPT_ALLOW_CREATE === 'true'.
+ *   - every step must verify, otherwise the room is SKIPPED with a reason
+ *     (admin does it by hand); nothing is guessed.
+ *   - idempotent per invoice number (Script Property rentReceipt:<invoiceNo>).
+ *   - links are only fetched from aprty.co / apartmentery.com over https.
+ *   - the web-app action requires Script Property RENT_RECEIPT_SECRET.
+ *
+ * Late fees (100 baht/day after the 7th) are NOT part of the invoice; the
+ * receipt is created for the invoice's outstanding amount only.
+ * -----------------------------------------------------------------------
+ */
+
+const RENT_RECEIPT_BRANCH_ID = '5167';
+
+// room -> unitId in branch 5167 (from Apartmentery list_units, 2026-12-10).
+// The public page's "ห้อง (Unit)" must equal the room, so a stale entry cannot misfire.
+const RENT_RECEIPT_UNIT_IDS = {
+  '101': '121613',
+  '102': '121614',
+  '103': '121615',
+  '104': '121616',
+  '105': '121617',
+  '106': '121618',
+  '107': '121619',
+  '108': '121620',
+  '110': '121622',
+  '111': '121623',
+  '112': '121624',
+  '113': '121625',
+  '201': '121627',
+  '202': '121628',
+  '203': '121629',
+  '204': '121630',
+  '205': '121631',
+  '206': '121632',
+  '207': '121633',
+  '208': '121634',
+  '209': '121635',
+  '210': '121636',
+  '211': '121637',
+  '212': '121638',
+  '213': '121639',
+  '214': '121640',
+  '300': '121642',
+  '301': '121643',
+  '302': '121644',
+  '303': '121645',
+  '304': '121646',
+  '305': '121647',
+  '306': '121648',
+  '307': '121649',
+  '308': '121650',
+  '309': '121651',
+  '310': '121652',
+  '311': '121653',
+  '312': '121654',
+  '313': '121655',
+  '314': '121656',
+  '315': '121657',
+  '316': '121658',
+  '401': '121659',
+  '402': '121660',
+  '403': '121661',
+  '404': '121662',
+  '405': '121663',
+  '406': '121664',
+  '407': '121665',
+  '408': '121666',
+  '409': '121667',
+  '410': '121668',
+  '411': '121669',
+  '412': '121670',
+  '413': '121671',
+  '414': '121672',
+  '415': '121673',
+  '416': '121674',
+  '501': '121675',
+  '502': '121676',
+  '503': '121677',
+  '504': '121678',
+  '505': '121679',
+  '506': '121680',
+  '507': '121681',
+  '508': '121682',
+  '509': '121683',
+  '510': '121684',
+  '511': '121685',
+  '512': '121686',
+  '513': '121687',
+  '514': '121688',
+  '515': '121689',
+  '516': '121690'
+};
+
+const RENT_RECEIPT_ALLOWED_HOSTS_ = ['aprty.co', 'apartmentery.com'];
+
+/* ---------- pure helpers (unit-tested in tests/rent-receipt.test.js) ---------- */
+
+function rentReceiptHostAllowed_(url) {
+  const m = String(url || '').trim().match(/^https:\/\/([^\/?#:]+)(?:[\/?#]|$)/i);
+  if (!m) return false;
+  const host = m[1].toLowerCase();
+  return RENT_RECEIPT_ALLOWED_HOSTS_.indexOf(host) !== -1;
+}
+
+/** Reads a public invoice page (html) -> { invoiceNo, room, total, looksPaid } or null. */
+function parseRentInvoicePublicPage_(html) {
+  const raw = String(html || '');
+  const text = raw.replace(/<script[\s\S]*?<\/script>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ');
+  const noMatch = text.match(/\b(IV[A-Z]{0,3}\d{10,})\b/);
+  const titleMatch = (raw.match(/<title>([^<]*)<\/title>/i) || [])[1] || '';
+  const ogMatch = raw.match(/og:title["'][^>]*content=["']([^"']+)["']/i) || raw.match(/content=["']([^"']+)["'][^>]*og:title/i);
+  const heading = (ogMatch && ogMatch[1]) || text;
+  const tm = heading.match(/ใบแจ้งหนี้\s+ห้อง\s+(\S+)\s+[–-]\s+([\d,]+\.\d{2})\s*บาท/) || text.match(/ใบแจ้งหนี้\s+ห้อง\s+(\S+)\s+[–-]\s+([\d,]+\.\d{2})\s*บาท/);
+  const roomMatch = text.match(/ห้อง\s*\(Unit\)\s*:\s*(\S+)/);
+  const totalMatch = text.match(/รวมทั้งหมด\s*\(Total\)\s*([\d,]+\.\d{2})/);
+  const room = (roomMatch && roomMatch[1]) || (tm && tm[1]) || null;
+  const totalStr = (totalMatch && totalMatch[1]) || (tm && tm[2]) || null;
+  if (!noMatch || !room || !totalStr) return null;
+  return {
+    invoiceNo: noMatch[1],
+    room: String(room).trim(),
+    total: parseFloat(totalStr.replace(/,/g, '')),
+    looksPaid: /ชำระแล้ว|ชำระครบ|\bPAID\b/i.test(text) || /ใบเสร็จรับเงิน\s*\(Receipt\)/i.test(titleMatch + ' ' + heading)
+  };
+}
+
+/** fullCalendar events of a unit's booking page -> [{id,start,end}] newest start first. */
+function parseUnitBookingIds_(html) {
+  const blockRe = /\{\s*title:\s*'((?:[^'\\]|\\.)*)'[\s\S]*?start:\s*'([^']*)'[\s\S]*?end:\s*'([^']*)'[\s\S]*?url:\s*'([^']*)'\s*\}/g;
+  const seen = {}, out = [];
+  let m;
+  while ((m = blockRe.exec(String(html || ''))) !== null) {
+    const idm = m[4].match(/\/booking\/(\d+)/);
+    if (idm && !seen[idm[1]]) { seen[idm[1]] = true; out.push({ id: idm[1], start: m[2], end: m[3] }); }
+  }
+  out.sort(function (a, b) { return a.start < b.start ? 1 : a.start > b.start ? -1 : 0; });
+  return out;
+}
+
+/**
+ * Decides whether one room may get a receipt, from what the PUBLIC page says.
+ * room = { roomNumber, invoiceLink, amount } as stored in the console.
+ * Returns { ok:true } or { ok:false, reason }.
+ */
+function evaluateRentRoom_(room, page, alreadyDone) {
+  if (!page) return { ok: false, reason: 'public_page_unreadable' };
+  if (String(page.room) !== String(room.roomNumber)) return { ok: false, reason: 'room_mismatch(page=' + page.room + ')' };
+  if (!(Math.abs(page.total - Number(room.amount)) < 1)) return { ok: false, reason: 'amount_mismatch(page=' + page.total + ', console=' + room.amount + ')' };
+  if (page.looksPaid) return { ok: false, reason: 'invoice_already_paid' };
+  if (alreadyDone) return { ok: false, reason: 'already_receipted_by_this_system' };
+  return { ok: true };
+}
+
+/* ---------- Apartmentery access (GAS only) ---------- */
+
+function rentReceiptFetchPublicPage_(link) {
+  if (!rentReceiptHostAllowed_(link)) throw new Error('link host not allowed');
+  const res = UrlFetchApp.fetch(String(link).trim(), { method: 'get', followRedirects: true, muteHttpExceptions: true });
+  if (res.getResponseCode() !== 200) return null;
+  return parseRentInvoicePublicPage_(res.getContentText());
+}
+
+/** Finds { bookingId, invoiceId } of the invoice number on the unit's invoice pages, or null. */
+function rentReceiptFindInvoice_(unitId, invoiceNo, total) {
+  const bres = _apartmenteryFetch_('/user/branch/' + RENT_RECEIPT_BRANCH_ID + '/unit/' + unitId + '/booking', { method: 'get' });
+  if (bres.getResponseCode() !== 200) return { error: 'unit_booking_page_http_' + bres.getResponseCode() };
+  const bookings = parseUnitBookingIds_(bres.getContentText()).slice(0, 3);
+  if (!bookings.length) return { error: 'no_booking_found_for_unit' };
+  for (let i = 0; i < bookings.length; i++) {
+    const invoices = getExistingApartmenteryInvoices_(RENT_RECEIPT_BRANCH_ID, unitId, bookings[i].id)
+      .filter(function (inv) { return Math.abs(inv.amount - total) < 1; })
+      .slice(0, 4);
+    for (let j = 0; j < invoices.length; j++) {
+      const path = '/user/branch/' + RENT_RECEIPT_BRANCH_ID + '/unit/' + unitId + '/booking/' + bookings[i].id + '/invoice/' + invoices[j].invoiceId;
+      const r = _apartmenteryFetch_(path, { method: 'get' });
+      if (r.getResponseCode() === 200 && r.getContentText().indexOf(invoiceNo) !== -1) {
+        return { bookingId: bookings[i].id, invoiceId: invoices[j].invoiceId };
+      }
+    }
+  }
+  return { error: 'invoice_number_not_found_in_apartmentery' };
+}
+
+/* ---------- main entry ---------- */
+
+/**
+ * body = { secret, mode:'preview'|'create', paymentId, paidDate:'YYYY-MM-DD', method:'transfer',
+ *          rooms:[{ roomNumber, invoiceLink, amount }] }
+ * Returns { ok, mode, results:[{ roomNumber, status, reason?, invoiceNo?, receiptId? }] }
+ * status: would_create | created | skipped | error
+ */
+function processRentReceipts_(body) {
+  const props = PropertiesService.getScriptProperties();
+  const secret = props.getProperty('RENT_RECEIPT_SECRET');
+  if (!secret || body.secret !== secret) return { ok: false, error: 'unauthorized' };
+
+  const wantCreate = body.mode === 'create';
+  const canCreate = props.getProperty('RENT_RECEIPT_ALLOW_CREATE') === 'true';
+  const mode = wantCreate && canCreate ? 'create' : 'preview';
+  const note = wantCreate && !canCreate ? 'create requested but RENT_RECEIPT_ALLOW_CREATE is not true: ran as preview' : undefined;
+  const rooms = Array.isArray(body.rooms) ? body.rooms.slice(0, 20) : [];
+  const results = [];
+
+  rooms.forEach(function (room) {
+    const roomNumber = String(room.roomNumber || '').trim();
+    const res = { roomNumber: roomNumber, status: 'skipped' };
+    results.push(res);
+    try {
+      const unitId = RENT_RECEIPT_UNIT_IDS[roomNumber];
+      if (!unitId) { res.reason = 'unknown_room'; return; }
+      const page = rentReceiptFetchPublicPage_(room.invoiceLink);
+      const doneKey = page ? 'rentReceipt:' + page.invoiceNo : null;
+      const verdict = evaluateRentRoom_(room, page, doneKey ? !!props.getProperty(doneKey) : false);
+      if (page) res.invoiceNo = page.invoiceNo;
+      if (!verdict.ok) { res.reason = verdict.reason; return; }
+
+      const found = rentReceiptFindInvoice_(unitId, page.invoiceNo, page.total);
+      if (found.error) { res.reason = found.error; return; }
+
+      if (mode === 'preview') { res.status = 'would_create'; res.bookingId = found.bookingId; res.invoiceId = found.invoiceId; return; }
+
+      const made = createApartmenteryReceipt(RENT_RECEIPT_BRANCH_ID, unitId, found.bookingId, found.invoiceId, body.paidDate, body.method || 'transfer');
+      props.setProperty(doneKey, JSON.stringify({ receiptId: made.receiptId, paymentId: body.paymentId || null, at: new Date().toISOString() }));
+      res.status = 'created';
+      res.receiptId = made.receiptId;
+    } catch (err) {
+      res.status = 'error';
+      res.reason = isApartmenterySessionExpiredError(err) ? 'session_expired' : String(err && err.message || err).substring(0, 200);
+    }
+  });
+
+  return { ok: true, mode: mode, note: note, results: results };
+}
+
+/**
+ * Run from the Apps Script editor to try it without hotel-line-bot:
+ * fill in one room and run. Always PREVIEW (never writes).
+ */
+function previewRentReceiptManually() {
+  const out = processRentReceipts_({
+    secret: PropertiesService.getScriptProperties().getProperty('RENT_RECEIPT_SECRET'),
+    mode: 'preview',
+    rooms: [{ roomNumber: '310', invoiceLink: 'https://apartmentery.com/i/Dee7YK5am', amount: 4272 }]
+  });
+  Logger.log(JSON.stringify(out, null, 2));
+}
