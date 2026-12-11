@@ -207,10 +207,13 @@ function rentReceiptFindInvoice_(unitId, invoiceNo, total) {
  * Returns { ok, mode, results:[{ roomNumber, status, reason?, invoiceNo?, receiptId? }] }
  * status: would_create | created | skipped | error
  */
-function processRentReceipts_(body) {
+function processRentReceipts_(body, opts) {
   const props = PropertiesService.getScriptProperties();
-  const secret = props.getProperty('RENT_RECEIPT_SECRET');
-  if (!secret || body.secret !== secret) return { ok: false, error: 'unauthorized' };
+  const trusted = !!(opts && opts.trusted === true); // only set by functions run from the editor by the owner
+  if (!trusted) {
+    const secret = props.getProperty('RENT_RECEIPT_SECRET');
+    if (!secret || body.secret !== secret) return { ok: false, error: 'unauthorized' };
+  }
 
   const wantCreate = body.mode === 'create';
   const canCreate = props.getProperty('RENT_RECEIPT_ALLOW_CREATE') === 'true';
@@ -251,14 +254,31 @@ function processRentReceipts_(body) {
 }
 
 /**
- * Run from the Apps Script editor to try it without hotel-line-bot:
- * fill in one room and run. Always PREVIEW (never writes).
+ * Run from the Apps Script editor to try it without hotel-line-bot.
+ * Runs as the script owner, so no secret is needed. Always PREVIEW (never writes).
+ * Edit the room / link / amount below to try another room.
  */
 function previewRentReceiptManually() {
   const out = processRentReceipts_({
-    secret: PropertiesService.getScriptProperties().getProperty('RENT_RECEIPT_SECRET'),
     mode: 'preview',
     rooms: [{ roomNumber: '310', invoiceLink: 'https://apartmentery.com/i/Dee7YK5am', amount: 4272 }]
-  });
+  }, { trusted: true });
   Logger.log(JSON.stringify(out, null, 2));
+}
+
+/**
+ * Run ONCE from the editor: creates the web-app secret (Script Property
+ * RENT_RECEIPT_SECRET) so nothing has to be typed in Project Settings.
+ * The value is written to the execution log once: copy it into Render as
+ * env var RENT_RECEIPT_SECRET. Does not overwrite an existing secret.
+ */
+function initRentReceiptSecret() {
+  const props = PropertiesService.getScriptProperties();
+  if (props.getProperty('RENT_RECEIPT_SECRET')) {
+    Logger.log('RENT_RECEIPT_SECRET is already set (not changed).');
+    return;
+  }
+  const secret = Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, '');
+  props.setProperty('RENT_RECEIPT_SECRET', secret);
+  Logger.log('RENT_RECEIPT_SECRET created. Copy it to Render (env RENT_RECEIPT_SECRET). Do not paste it in chat: ' + secret);
 }
