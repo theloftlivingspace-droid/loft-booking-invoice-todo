@@ -46,6 +46,18 @@ assert.ok(evalRoom({ ...room, amount: 4000 }, p, false).reason.startsWith('amoun
 assert.strictEqual(evalRoom(room, { ...p, looksPaid: true }, false).reason, 'invoice_already_paid');
 assert.strictEqual(evalRoom(room, p, true).reason, 'already_receipted_by_this_system');
 
+// ---- receipt signals on the invoice detail page
+const detect = ctx.detectReceiptSignals_;
+const paidPage = '<a href="/user/branch/5167/unit/1/booking/2/invoice/3/receipt/45678">ดูใบเสร็จรับเงิน</a>';
+const unpaidPage = '<a href="/user/branch/5167/unit/1/booking/2/invoice/3/receipt/add">ออกใบเสร็จ</a>';
+const sp = detect(paidPage), su = detect(unpaidPage);
+assert.strictEqual(sp.hasReceipt, true);
+assert.strictEqual(su.hasReceipt, false);
+assert.strictEqual(su.addReceiptLink, true);
+assert.strictEqual(detect('').hasReceipt, false);
+assert.strictEqual(detect('<p>ดูใบเสร็จรับเงิน</p>').hasReceipt, true); // text only
+assert.ok(sp.receiptHrefs[0].includes('/receipt/#')); // ids masked in the report
+
 // ---- unit map sanity (spot checks against Apartmentery list_units, 2026-12-10)
 const U = vm.runInContext('RENT_RECEIPT_UNIT_IDS', ctx);
 assert.strictEqual(Object.keys(U).length, 75); // branch 5167 has 75 units
