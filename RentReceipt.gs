@@ -156,6 +156,33 @@ function parseUnitBookingIds_(html) {
 }
 
 /**
+ * Looks at an invoice DETAIL page (cookie session) for signs that a receipt already exists.
+ * Conservative: any receipt link / "view receipt" text => treat as already receipted (also
+ * covers partly paid invoices; those are left to the admin).
+ * Returns { hasReceipt, receiptHrefs:[..max 3], receiptMentions, addReceiptLink }.
+ * receiptHrefs/receiptMentions are reported in preview results so the page markup can be verified
+ * (urls only, no tenant data).
+ */
+function detectReceiptSignals_(html) {
+  const raw = String(html || '');
+  const hrefs = [];
+  const re = /href=["']([^"']*receipt[^"']*)["']/gi;
+  let m;
+  while ((m = re.exec(raw)) !== null) { if (hrefs.indexOf(m[1]) === -1) hrefs.push(m[1]); }
+  const existing = hrefs.filter(function (h) { return /\/receipt\/\d+/.test(h); });
+  const addReceiptLink = hrefs.some(function (h) { return /\/receipt\/add/.test(h); });
+  const text = raw.replace(/<script[\s\S]*?<\/script>/gi, ' ').replace(/<[^>]+>/g, ' ');
+  const mentions = (text.match(/ใบเสร็จ/g) || []).length;
+  const viewText = /ดูใบเสร็จรับเงิน/.test(text);
+  return {
+    hasReceipt: existing.length > 0 || viewText,
+    receiptHrefs: hrefs.slice(0, 3).map(function (h) { return h.replace(/\d{4,}/g, '#'); }),
+    receiptMentions: mentions,
+    addReceiptLink: addReceiptLink
+  };
+}
+
+/**
  * Decides whether one room may get a receipt, from what the PUBLIC page says.
  * room = { roomNumber, invoiceLink, amount } as stored in the console.
  * Returns { ok:true } or { ok:false, reason }.
@@ -192,7 +219,7 @@ function rentReceiptFindInvoice_(unitId, invoiceNo, total) {
       const path = '/user/branch/' + RENT_RECEIPT_BRANCH_ID + '/unit/' + unitId + '/booking/' + bookings[i].id + '/invoice/' + invoices[j].invoiceId;
       const r = _apartmenteryFetch_(path, { method: 'get' });
       if (r.getResponseCode() === 200 && r.getContentText().indexOf(invoiceNo) !== -1) {
-        return { bookingId: bookings[i].id, invoiceId: invoices[j].invoiceId };
+        return { bookingId: bookings[i].id, invoiceId: invoices[j].invoiceId, signals: detectReceiptSignals_(r.getContentText()) };
       }
     }
   }
@@ -237,6 +264,8 @@ function processRentReceipts_(body, opts) {
 
       const found = rentReceiptFindInvoice_(unitId, page.invoiceNo, page.total);
       if (found.error) { res.reason = found.error; return; }
+      if (found.signals) res.signals = found.signals;
+      if (found.signals && found.signals.hasReceipt) { res.reason = 'invoice_already_has_receipt'; return; }
 
       if (mode === 'preview') { res.status = 'would_create'; res.bookingId = found.bookingId; res.invoiceId = found.invoiceId; return; }
 
