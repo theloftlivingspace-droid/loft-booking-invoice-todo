@@ -58,6 +58,16 @@ assert.strictEqual(detect('').hasReceipt, false);
 assert.strictEqual(detect('<p>ดูใบเสร็จรับเงิน</p>').hasReceipt, true); // text only
 assert.ok(sp.receiptHrefs[0].includes('/receipt/#')); // ids masked in the report
 
+// ---- receipt note field on the add-receipt form (ApartmenteryClient.gs)
+const ctx2 = {}; vm.createContext(ctx2);
+vm.runInContext(fs.readFileSync(__dirname + '/../ApartmenteryClient.gs', 'utf8'), ctx2);
+const findNote = ctx2.findReceiptNoteFieldName_;
+assert.strictEqual(findNote('<form><textarea class="x" name="receiptNote" rows="3"></textarea></form>'), 'receiptNote');
+assert.strictEqual(findNote('<textarea name="comment"></textarea><textarea id="n" name="note"></textarea>'), 'note');
+assert.strictEqual(findNote('<textarea name="comment"></textarea>'), null);
+assert.strictEqual(findNote('<input name="note">'), null); // only textareas
+assert.strictEqual(findNote(''), null);
+
 // ---- unit map sanity (spot checks against Apartmentery list_units, 2026-12-10)
 const U = vm.runInContext('RENT_RECEIPT_UNIT_IDS', ctx);
 assert.strictEqual(Object.keys(U).length, 75); // branch 5167 has 75 units

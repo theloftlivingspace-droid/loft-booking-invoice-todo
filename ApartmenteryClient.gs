@@ -1166,8 +1166,10 @@ function debugFetchInvoiceListHtml_(branchId, unitId, bookingId) {
  * @param {string} invoiceId
  * @param {string} [paidDateStr] YYYY-MM-DD, defaults to today.
  * @param {string} [paymentMethod] '' | 'transfer' | 'cash' | 'card' | 'check'
+ * @param {string} [customNote] receipt note (หมายเหตุ). undefined = branch default note (old behaviour);
+ *   a string (even '') replaces the default. Throws BEFORE posting if the note field can't be found.
  */
-function createApartmenteryReceipt(branchId, unitId, bookingId, invoiceId, paidDateStr, paymentMethod) {
+function createApartmenteryReceipt(branchId, unitId, bookingId, invoiceId, paidDateStr, paymentMethod, customNote) {
   const paidDate = paidDateStr || Utilities.formatDate(new Date(), 'Asia/Bangkok', 'yyyy-MM-dd');
   const method = paymentMethod || 'transfer'; // default: matches SCB-payout trigger context
 
@@ -1193,9 +1195,15 @@ function createApartmenteryReceipt(branchId, unitId, bookingId, invoiceId, paidD
     waterPrice: prefill.waterPrice || '',
     vat: prefill.vat || '',
     withholding: prefill.withholding || '',
-    paymentMethod: method,
-    useReceiptNote: 'true'
+    paymentMethod: method
   };
+  if (typeof customNote === 'string') {
+    const noteField = findReceiptNoteFieldName_(html);
+    if (!noteField) throw new Error('receipt note field not found on the form for invoice ' + invoiceId + ' (nothing was created)');
+    payload[noteField] = customNote; // useReceiptNote left out = checkbox unchecked = use our note
+  } else {
+    payload.useReceiptNote = 'true';
+  }
 
   const response = _apartmenteryFetch_(formPath, { method: 'post', payload: payload });
 
@@ -1214,6 +1222,16 @@ function createApartmenteryReceipt(branchId, unitId, bookingId, invoiceId, paidD
     `Receipt creation for invoice ${invoiceId} did not redirect as expected ` +
     `(HTTP ${code}). Inspect manually.`
   );
+}
+
+/** Name of the receipt-note <textarea> on the add-receipt form (first textarea whose name contains "note"), or null. */
+function findReceiptNoteFieldName_(html) {
+  const re = /<textarea[^>]*\bname=["']([^"']+)["']/gi;
+  let m;
+  while ((m = re.exec(String(html || ''))) !== null) {
+    if (/note/i.test(m[1])) return m[1];
+  }
+  return null;
 }
 
 /** Simple regex-based value extractor for <input id="X" ... value="Y"> */

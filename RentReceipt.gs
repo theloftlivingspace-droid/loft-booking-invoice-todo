@@ -230,7 +230,7 @@ function rentReceiptFindInvoice_(unitId, invoiceNo, total) {
 
 /**
  * body = { secret, mode:'preview'|'create', paymentId, paidDate:'YYYY-MM-DD', method:'transfer',
- *          rooms:[{ roomNumber, invoiceLink, amount }] }
+ *          rooms:[{ roomNumber, invoiceLink, amount, note? }] }  // note: string replaces the branch default receipt note (''=empty)
  * Returns { ok, mode, results:[{ roomNumber, status, reason?, invoiceNo?, receiptId? }] }
  * status: would_create | created | skipped | error
  */
@@ -267,9 +267,17 @@ function processRentReceipts_(body, opts) {
       if (found.signals) res.signals = found.signals;
       if (found.signals && found.signals.hasReceipt) { res.reason = 'invoice_already_has_receipt'; return; }
 
+      const note = typeof room.note === 'string' ? room.note.substring(0, 500) : undefined;
+      if (note !== undefined) {
+        // verify the form really has a note field BEFORE anything is created (also in preview)
+        const formHtml = _apartmenteryFetch_('/user/branch/' + RENT_RECEIPT_BRANCH_ID + '/unit/' + unitId + '/booking/' + found.bookingId +
+          '/invoice/' + found.invoiceId + '/receipt/add', { method: 'get' }).getContentText();
+        if (!findReceiptNoteFieldName_(formHtml)) { res.reason = 'receipt_note_field_not_found'; return; }
+      }
+
       if (mode === 'preview') { res.status = 'would_create'; res.bookingId = found.bookingId; res.invoiceId = found.invoiceId; return; }
 
-      const made = createApartmenteryReceipt(RENT_RECEIPT_BRANCH_ID, unitId, found.bookingId, found.invoiceId, body.paidDate, body.method || 'transfer');
+      const made = createApartmenteryReceipt(RENT_RECEIPT_BRANCH_ID, unitId, found.bookingId, found.invoiceId, body.paidDate, body.method || 'transfer', note);
       props.setProperty(doneKey, JSON.stringify({ receiptId: made.receiptId, paymentId: body.paymentId || null, at: new Date().toISOString() }));
       res.status = 'created';
       res.receiptId = made.receiptId;
