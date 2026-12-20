@@ -346,7 +346,9 @@ function parseAirbnb_(message) {
   var text = stripHtml_(message.htmlBody) || message.plaintextBody || '';
 
   var refMatch = subject.match(/Reservation\s+([A-Z0-9]{8,12})/i) || text.match(/reservation\s+([A-Z0-9]{8,12})/i);
-  var nameMatch = text.match(/your guest\s+([A-Za-z' -]+?)\s+(?:had to cancel|canceled|cancelled)/i);
+  // ชื่อแขกไม่จำกัดแค่ A-Z: ครอบคลุมเกาหลี/จีน/ญี่ปุ่น/รัสเซีย/ตัวอักษรมีเครื่องหมาย (เช่น "성후", "Loïc")
+  // bug พบ 2026-12-20 (성후 / HME58THMTP) — regex เดิม [A-Za-z' -] ไม่จับ Hangul → "ไม่พบชื่อแขก"
+  var nameMatch = text.match(/your guest\s+([\p{L}\p{M}' .-]{1,60}?)\s+(?:had to cancel|canceled|cancelled)/iu);
 
   var checkIn = null, checkOut = null;
   var emailYear = message.date ? new Date(message.date).getFullYear() : new Date().getFullYear();
@@ -355,17 +357,28 @@ function parseAirbnb_(message) {
   // subject และ body ก่อน
   var rangeMatchWithYear = subject.match(/for\s+([A-Za-z]{3})\s+(\d{1,2})\s*[–-]\s*(?:([A-Za-z]{3})\s+)?(\d{1,2}),\s*(\d{4})/)
     || text.match(/for\s+([A-Za-z]{3})\s+(\d{1,2})\s*[–-]\s*(?:([A-Za-z]{3})\s+)?(\d{1,2}),\s*(\d{4})/);
-  if (rangeMatchWithYear) {
+  // ปีทั้งสองฝั่ง เช่น "for Dec 20, 2026 – Jan 21, 2027" (พักข้ามปี) — bug พบ 2026-12-20: ไม่มี regex ไหนจับได้ → วันที่เป็น "-"
+  var rangeBothYears = text.match(/([A-Za-z]{3})\s+(\d{1,2}),\s*(\d{4})\s*[–-]\s*([A-Za-z]{3})\s+(\d{1,2}),\s*(\d{4})/);
+  if (rangeBothYears) {
+    checkIn = toIsoDate_(rangeBothYears[2], rangeBothYears[1], rangeBothYears[3]);
+    checkOut = toIsoDate_(rangeBothYears[5], rangeBothYears[4], rangeBothYears[6]);
+  } else if (rangeMatchWithYear) {
     checkIn = toIsoDate_(rangeMatchWithYear[2], rangeMatchWithYear[1], rangeMatchWithYear[5]);
     checkOut = toIsoDate_(rangeMatchWithYear[4], rangeMatchWithYear[3] || rangeMatchWithYear[1], rangeMatchWithYear[5]);
   } else {
     // เทมเพลตจริงที่เจอ ("...cancel reservation XXXXX for Aug 31 – Oct 24.")
     // ไม่มีปีเลย — ใช้ปีจากวันที่อีเมลมาถึงแทน (เหมือน parseLittleHotelierDirect_)
-    var rangeMatchNoYear = text.match(/for\s+([A-Za-z]{3})\s+(\d{1,2})\s*[–-]\s*(?:([A-Za-z]{3})\s+)?(\d{1,2})\b/);
+    // ลองทั้ง body และ subject (subject เป็น "Canceled: Reservation X for Dec 20 – Jan 21")
+    var noYearRe = /for\s+([A-Za-z]{3})\s+(\d{1,2})\s*[–-]\s*(?:([A-Za-z]{3})\s+)?(\d{1,2})\b/;
+    var rangeMatchNoYear = text.match(noYearRe) || subject.match(noYearRe);
     if (rangeMatchNoYear) {
       checkIn = toIsoDate_(rangeMatchNoYear[2], rangeMatchNoYear[1], emailYear);
       checkOut = toIsoDate_(rangeMatchNoYear[4], rangeMatchNoYear[3] || rangeMatchNoYear[1], emailYear);
     }
+  }
+  // พักข้ามปี (เช็คเอาท์ก่อนเช็คอิน เช่น 2026-12-20 → 2026-01-21) → เช็คเอาท์คือปีถัดไป
+  if (checkIn && checkOut && checkOut < checkIn) {
+    checkOut = (parseInt(checkOut.slice(0, 4), 10) + 1) + checkOut.slice(4);
   }
 
   return {
