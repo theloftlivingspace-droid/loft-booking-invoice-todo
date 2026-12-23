@@ -686,12 +686,12 @@ function updateCheckoutDate_(body) {
     // out on the client/proxy side (Apartmentery sync is slow), so the UI never
     // saw success. Don't error — re-run the (idempotent) Apartmentery sync so a
     // cut-off sync gets finished, and report success.
-    const syncAgain = syncApartmenteryCheckoutDate_(resId, room, guest, checkin, newCheckout);
+    queueCheckoutSync_({ resId: resId, room: room, guest: guest, checkin: checkin, newCheckout: newCheckout });
     invalidateRoomStatusCache_();
-    return Object.assign({
-      ok: true, alreadyApplied: true, resId: resId, room: room, guest: guest, checkin: checkin,
+    return {
+      ok: true, alreadyApplied: true, apartmenteryQueued: true, resId: resId, room: room, guest: guest, checkin: checkin,
       oldCheckout: oldCheckout, newCheckout: newCheckout
-    }, syncAgain);
+    };
   }
 
   // Conflict check — only matters when extending: another booking on the
@@ -720,15 +720,13 @@ function updateCheckoutDate_(body) {
   }
 
   src.getRange(rowIdx + 1, idx['เช็คเอาท์'] + 1).setValue(newCheckout);
-  triggerStyleSheet1_();
-
-  const syncResult = syncApartmenteryCheckoutDate_(resId, room, guest, checkin, newCheckout);
+  queueCheckoutSync_({ resId: resId, room: room, guest: guest, checkin: checkin, newCheckout: newCheckout });
 
   invalidateRoomStatusCache_();
-  return Object.assign({
-    ok: true, resId: resId, room: room, guest: guest, checkin: checkin,
+  return {
+    ok: true, apartmenteryQueued: true, resId: resId, room: room, guest: guest, checkin: checkin,
     oldCheckout: oldCheckout, newCheckout: newCheckout
-  }, syncResult);
+  };
 }
 
 /**
