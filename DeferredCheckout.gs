@@ -46,6 +46,14 @@ function runDeferredCheckoutSync() {
   try { triggerStyleSheet1_(); } catch (e) { Logger.log('styleSheet1: ' + e); }
   jobs.forEach(function (j) {
     if (j.type === 'style') return;
+    if (j.type === 'aptDelete') {
+      try {
+        handleOrphanedPreInvoiceAptBooking_(j.booking, j.aptBookingId); // ลบไม่สำเร็จจะแจ้งแอดมินเอง
+      } catch (e) {
+        alertAdmin_('ลบ booking เก่าบน Apartmentery ไม่สำเร็จ ' + j.booking.resId + ' id ' + j.aptBookingId + '\n' + e);
+      }
+      return;
+    }
     var r;
     try {
       r = j.type === 'checkin'
