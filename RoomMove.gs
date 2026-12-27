@@ -199,7 +199,13 @@ function moveGuestRoom_(body) {
 function moveRoomBeforeCheckin_(src, booking, newRoom, existingAptBookingId) {
   try {
     if (existingAptBookingId) {
-      handleOrphanedPreInvoiceAptBooking_(booking, existingAptBookingId);
+      if (DEFER_SLOW_WORK_) {
+        queueDeferred_('aptDelete:' + existingAptBookingId, {
+          type: 'aptDelete', booking: { resId: booking.resId, room: booking.room }, aptBookingId: existingAptBookingId
+        });
+      } else {
+        handleOrphanedPreInvoiceAptBooking_(booking, existingAptBookingId);
+      }
     }
 
     const oldRowValues = src.getRange(booking.rowIndex, 1, 1, src.getLastColumn()).getValues()[0];
@@ -456,7 +462,7 @@ function notifyMaidGroupRoomMove_(booking, oldRoom, newRoom, hasInvoice, checkSt
     const props = PropertiesService.getScriptProperties();
     const botUrl = props.getProperty('BOT_URL') || 'https://hotel-line-bot.onrender.com';
     const adminTok = props.getProperty('ADMIN_TOKEN') || 'apt2025@secret';
-    UrlFetchApp.fetch(botUrl + '/api/room-move-notify', {
+    notifyMaidBot_('/api/room-move-notify', {
       method: 'post',
       contentType: 'application/json',
       payload: JSON.stringify({
@@ -471,7 +477,7 @@ function notifyMaidGroupRoomMove_(booking, oldRoom, newRoom, hasInvoice, checkSt
       }),
       headers: { 'x-admin-token': adminTok },
       muteHttpExceptions: true,
-    });
+    }, 'ย้ายห้อง ' + oldRoom + ' → ' + newRoom + ' ' + booking.guest);
   } catch (e) {
     Logger.log('notifyMaidGroupRoomMove_ error: ' + e);
   }

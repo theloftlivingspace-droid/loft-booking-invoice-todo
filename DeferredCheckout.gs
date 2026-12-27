@@ -1,21 +1,25 @@
 /**
- * งานหลังบ้านหลังแก้วันเช็คเอาท์: จัดสีชีท + ซิงก์ Apartmentery
+ * งานช้าหลังแก้ข้อมูลจาก dashboard (จัดสีชีท + ซิงก์ Apartmentery)
  * แยกออกมาให้ dashboard ได้คำตอบทันทีที่เขียนชีทเสร็จ
  */
-const DEFERRED_PREFIX_ = 'deferredCheckout:';
+var DEFER_SLOW_WORK_ = false; // เปิดเฉพาะคำขอจาก dashboard (doPost / setNote / cancelBooking)
+var DEFERRED_PREFIX_ = 'deferred:';
 
-function queueCheckoutSync_(job) {
+function queueDeferred_(key, job) {
   const lock = LockService.getScriptLock();
-  lock.waitLock(10000);
+  const alreadyLocked = lock.hasLock();
+  if (!alreadyLocked) lock.waitLock(10000);
   try {
-    // key ต่อ resId → แก้ซ้ำ ค่าล่าสุดทับค่าเก่า
-    PropertiesService.getScriptProperties()
-      .setProperty(DEFERRED_PREFIX_ + job.resId, JSON.stringify(job));
+    const props = PropertiesService.getScriptProperties();
+    // แก้เช็คอินซ้ำก่อนงานรัน → เก็บวันเดิมค่าแรกไว้
+    const prev = props.getProperty(DEFERRED_PREFIX_ + key);
+    if (prev && job.type === 'checkin') job.oldCheckin = JSON.parse(prev).oldCheckin;
+    props.setProperty(DEFERRED_PREFIX_ + key, JSON.stringify(job));
     const pending = ScriptApp.getProjectTriggers()
       .some(function (t) { return t.getHandlerFunction() === 'runDeferredCheckoutSync'; });
     if (!pending) ScriptApp.newTrigger('runDeferredCheckoutSync').timeBased().after(1000).create();
   } finally {
-    lock.releaseLock();
+    if (!alreadyLocked) lock.releaseLock();
   }
 }
 
@@ -41,19 +45,51 @@ function runDeferredCheckoutSync() {
 
   try { triggerStyleSheet1_(); } catch (e) { Logger.log('styleSheet1: ' + e); }
   jobs.forEach(function (j) {
-    const r = syncApartmenteryCheckoutDate_(j.resId, j.room, j.guest, j.checkin, j.newCheckout);
-    if (r.apartmenterySynced) return;
-    try {
-      UrlFetchApp.fetch((props.getProperty('BOT_URL') || 'https://hotel-line-bot.onrender.com') + '/api/send-admin-alert', {
-        method: 'post',
-        contentType: 'application/json',
-        headers: { 'x-admin-token': props.getProperty('ADMIN_TOKEN') },
-        payload: JSON.stringify({ note: '⚠️ ซิงก์วันเช็คเอาท์เข้า Apartmentery ไม่สำเร็จ\nห้อง ' + j.room +
-          ' ' + j.guest + '\nวันใหม่ ' + j.newCheckout + '\n' + (r.apartmenteryNote || '') }),
-      });
-    } catch (e) {
-      Logger.log('admin alert: ' + e);
+    if (j.type === 'style') return;
+    if (j.type === 'aptDelete') {
+      try {
+        handleOrphanedPreInvoiceAptBooking_(j.booking, j.aptBookingId); // ลบไม่สำเร็จจะแจ้งแอดมินเอง
+      } catch (e) {
+        alertAdmin_('ลบ booking เก่าบน Apartmentery ไม่สำเร็จ ' + j.booking.resId + ' id ' + j.aptBookingId + '\n' + e);
+      }
+      return;
     }
+    var r;
+    try {
+      r = j.type === 'checkin'
+        ? syncApartmenteryCheckinDate_(j.resId, j.room, j.guest, j.oldCheckin, j.newCheckin)
+        : syncApartmenteryCheckoutDate_(j.resId, j.room, j.guest, j.checkin, j.newCheckout);
+    } catch (e) {
+      r = { apartmenterySynced: false, apartmenteryNote: String(e) };
+    }
+    if (r.apartmenterySynced) return;
+    alertAdmin_('ซิงก์วันเช็ค' + (j.type === 'checkin' ? 'อิน' : 'เอาท์') + 'เข้า Apartmentery ไม่สำเร็จ\nห้อง ' +
+      j.room + ' ' + j.guest + '\nวันใหม่ ' + (j.newCheckin || j.newCheckout) + '\n' + (r.apartmenteryNote || ''));
   });
   invalidateRoomStatusCache_();
+}
+
+function alertAdmin_(text) {
+  try {
+    const props = PropertiesService.getScriptProperties();
+    UrlFetchApp.fetch((props.getProperty('BOT_URL') || 'https://hotel-line-bot.onrender.com') + '/api/send-admin-alert', {
+      method: 'post',
+      contentType: 'application/json',
+      headers: { 'x-admin-token': props.getProperty('ADMIN_TOKEN') },
+      payload: JSON.stringify({ note: '⚠️ ' + text }),
+    });
+  } catch (e) {
+    Logger.log('admin alert: ' + e);
+  }
+}
+
+/** ส่งข้อความแม่บ้านผ่านบอต ถ้าไม่สำเร็จแจ้งแอดมิน */
+function notifyMaidBot_(path, options, label) {
+  try {
+    const props = PropertiesService.getScriptProperties();
+    const res = UrlFetchApp.fetch((props.getProperty('BOT_URL') || 'https://hotel-line-bot.onrender.com') + path, options);
+    if (res.getResponseCode() >= 300) throw new Error('HTTP ' + res.getResponseCode());
+  } catch (e) {
+    alertAdmin_('ส่งข้อความแม่บ้านไม่สำเร็จ: ' + label + '\n' + e);
+  }
 }
