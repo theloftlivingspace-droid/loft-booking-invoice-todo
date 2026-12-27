@@ -83,6 +83,7 @@ function doGet(e) {
  *  GET  ?action=getAllDocs    → JSON map of resId -> DocFile[]
  * ============================================================ */
 function doPost(e) {
+  DEFER_SLOW_WORK_ = true; // คำขอจาก dashboard: จัดสีชีท/ซิงก์ Apartmentery ทำหลังบ้าน
   try {
     const body = JSON.parse(e.postData.contents);
     const action = body.action;
@@ -399,6 +400,10 @@ function markCheckedIn_(body) {
  * value — never throws; all failure modes come back as apartmenteryNote.
  */
 function syncApartmenteryCheckoutDate_(resId, room, guest, checkin, newCheckout) {
+  if (DEFER_SLOW_WORK_) {
+    queueDeferred_('checkout:' + resId, { type: 'checkout', resId: resId, room: room, guest: guest, checkin: checkin, newCheckout: newCheckout });
+    return { apartmenterySynced: false, apartmenteryQueued: true };
+  }
   const result = { apartmenterySynced: false };
   try {
     var aptId = getApartmenteryBookingId_(resId);
@@ -588,13 +593,13 @@ function earlyCheckout_(body) {
               var props    = PropertiesService.getScriptProperties();
               var botUrl   = props.getProperty('BOT_URL')   || 'https://hotel-line-bot.onrender.com';
               var adminTok = props.getProperty('ADMIN_TOKEN') || 'apt2025@secret';
-              UrlFetchApp.fetch(botUrl + '/api/checkout-notify', {
+              notifyMaidBot_('/api/checkout-notify', {
                 method: 'post',
                 contentType: 'application/json',
                 payload: JSON.stringify({ room: roomNum, guest: guest, checkin: checkin, checkout: newCheckout }),
                 headers: { 'x-admin-token': adminTok },
                 muteHttpExceptions: true
-              });
+              }, 'เช็คเอาท์ ห้อง ' + roomNum + ' ' + guest);
             } catch (e) { Logger.log('checkout-notify LINE error: ' + e); }
 
             // ── เช็คเอาท์ตามวันปกติ (วันที่ไม่เปลี่ยน) ──────────────────
@@ -686,7 +691,8 @@ function updateCheckoutDate_(body) {
     // out on the client/proxy side (Apartmentery sync is slow), so the UI never
     // saw success. Don't error — re-run the (idempotent) Apartmentery sync so a
     // cut-off sync gets finished, and report success.
-    queueCheckoutSync_({ resId: resId, room: room, guest: guest, checkin: checkin, newCheckout: newCheckout });
+    triggerStyleSheet1_();
+  syncApartmenteryCheckoutDate_(resId, room, guest, checkin, newCheckout);
     invalidateRoomStatusCache_();
     return {
       ok: true, alreadyApplied: true, apartmenteryQueued: true, resId: resId, room: room, guest: guest, checkin: checkin,
@@ -720,7 +726,8 @@ function updateCheckoutDate_(body) {
   }
 
   src.getRange(rowIdx + 1, idx['เช็คเอาท์'] + 1).setValue(newCheckout);
-  queueCheckoutSync_({ resId: resId, room: room, guest: guest, checkin: checkin, newCheckout: newCheckout });
+  triggerStyleSheet1_();
+  syncApartmenteryCheckoutDate_(resId, room, guest, checkin, newCheckout);
 
   invalidateRoomStatusCache_();
   return {
@@ -736,6 +743,10 @@ function updateCheckoutDate_(body) {
  * Never throws — failures come back as apartmenteryNote for the dashboard.
  */
 function syncApartmenteryCheckinDate_(resId, room, guest, oldCheckin, newCheckin) {
+  if (DEFER_SLOW_WORK_) {
+    queueDeferred_('checkin:' + resId, { type: 'checkin', resId: resId, room: room, guest: guest, oldCheckin: oldCheckin, newCheckin: newCheckin });
+    return { apartmenterySynced: false, apartmenteryQueued: true };
+  }
   const result = { apartmenterySynced: false };
   try {
     var aptId = getApartmenteryBookingId_(resId);
@@ -1097,6 +1108,7 @@ function doGet_(e) {
   }
 
   if (action === 'setNote') {
+    DEFER_SLOW_WORK_ = true;
     const id   = e.parameter.id   || '';
     const note = e.parameter.note || '';
     // setBookingNote() already calls triggerStyleSheet1_() on success — a second
@@ -1108,6 +1120,7 @@ function doGet_(e) {
   }
 
   if (action === 'cancelBooking') {
+    DEFER_SLOW_WORK_ = true;
     const id = e.parameter.id || '';
     const result = cancelBooking_(id);
     invalidateDashboardCache_();
@@ -2379,13 +2392,13 @@ function cancelBooking_(resId) {
         var props     = PropertiesService.getScriptProperties();
         var botUrl    = props.getProperty('BOT_URL')   || 'https://hotel-line-bot.onrender.com';
         var adminTok  = props.getProperty('ADMIN_TOKEN') || 'apt2025@secret';
-        UrlFetchApp.fetch(botUrl + '/api/cancel-notify', {
+        notifyMaidBot_('/api/cancel-notify', {
           method: 'post',
           contentType: 'application/json',
           payload: JSON.stringify({ room: currentRoom, guest: guest, checkin: checkin, checkout: newCheckoutYMD }),
           headers: { 'x-admin-token': adminTok },
           muteHttpExceptions: true
-        });
+        }, 'ยกเลิกการจอง ห้อง ' + currentRoom + ' ' + guest);
       } catch(e) { Logger.log('LINE notify error: ' + e); }
       invalidateRoomStatusCache_();
       return {
@@ -2402,6 +2415,7 @@ function cancelBooking_(resId) {
  *  Trigger styleSheet1 on payout-income-log GAS (fire-and-forget)
  * ============================================================ */
 function triggerStyleSheet1_() {
+  if (DEFER_SLOW_WORK_) { queueDeferred_('style', { type: 'style' }); return; }
   // Retries on top of the original fire-and-forget POST — a single network
   // blip / webapp cold start used to leave a row's pink "missing ID" /
   // italic formatting stuck forever (col I gets its value via a plain
