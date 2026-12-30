@@ -1489,6 +1489,7 @@ function getRevenueLedger_() {
         commission: parseFloat(String(row[10]).replace(/,/g, '')) || 0,
         net: parseFloat(String(row[11]).replace(/,/g, '')) || 0,
         status: String(row[12] || ''),
+        conf: String(row[3] || ''), note: String(row[13] || ''),
       });
     });
   });
