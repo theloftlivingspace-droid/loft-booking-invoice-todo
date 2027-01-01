@@ -1224,14 +1224,36 @@ function createApartmenteryReceipt(branchId, unitId, bookingId, invoiceId, paidD
   );
 }
 
-/** Name of the receipt-note <textarea> on the add-receipt form (first textarea whose name contains "note"), or null. */
+/**
+ * Name of the receipt-note field on the add-receipt form, or null.
+ * 1) a <textarea> whose name contains "note" or "remark"
+ * 2) a text <input> whose name contains "note" or "remark" (not the "use..." checkbox)
+ */
 function findReceiptNoteFieldName_(html) {
-  const re = /<textarea[^>]*\bname=["']([^"']+)["']/gi;
+  const raw = String(html || '');
   let m;
-  while ((m = re.exec(String(html || ''))) !== null) {
-    if (/note/i.test(m[1])) return m[1];
+  const ta = /<textarea[^>]*\bname=["']([^"']+)["']/gi;
+  while ((m = ta.exec(raw)) !== null) { if (/note|remark/i.test(m[1])) return m[1]; }
+  const inp = /<input\b[^>]*>/gi;
+  while ((m = inp.exec(raw)) !== null) {
+    const tag = m[0];
+    const name = (tag.match(/\bname=["']([^"']+)["']/i) || [])[1];
+    const type = ((tag.match(/\btype=["']([^"']+)["']/i) || [])[1] || 'text').toLowerCase();
+    if (name && /note|remark/i.test(name) && !/^use/i.test(name) && (type === 'text' || type === 'hidden')) return name;
   }
   return null;
+}
+
+/** Names only (no values): "textarea:foo", "input:bar", "select:baz" — used in diagnostics. */
+function listFormFieldNames_(html) {
+  const out = [], seen = {};
+  const re = /<(textarea|input|select)\b[^>]*\bname=["']([^"']+)["']/gi;
+  let m;
+  while ((m = re.exec(String(html || ''))) !== null) {
+    const k = m[1].toLowerCase() + ':' + m[2];
+    if (!seen[k]) { seen[k] = true; out.push(k); }
+  }
+  return out;
 }
 
 /** Simple regex-based value extractor for <input id="X" ... value="Y"> */

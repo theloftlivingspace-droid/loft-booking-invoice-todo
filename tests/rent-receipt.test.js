@@ -65,7 +65,12 @@ const findNote = ctx2.findReceiptNoteFieldName_;
 assert.strictEqual(findNote('<form><textarea class="x" name="receiptNote" rows="3"></textarea></form>'), 'receiptNote');
 assert.strictEqual(findNote('<textarea name="comment"></textarea><textarea id="n" name="note"></textarea>'), 'note');
 assert.strictEqual(findNote('<textarea name="comment"></textarea>'), null);
-assert.strictEqual(findNote('<input name="note">'), null); // only textareas
+assert.strictEqual(findNote('<input name="note">'), 'note'); // text input (type defaults to text)
+assert.strictEqual(findNote('<input type="text" class="x" name="receiptRemark">'), 'receiptRemark');
+assert.strictEqual(findNote('<input type="checkbox" name="useReceiptNote" value="true">'), null); // the "use branch note" checkbox is not the note
+assert.strictEqual(findNote('<input type="checkbox" name="note">'), null);
+const listFields = ctx2.listFormFieldNames_;
+assert.strictEqual(JSON.stringify(listFields('<form><input type="hidden" name="csrf" value="SECRET"><textarea name="a"></textarea><select name="b"></select><input name="csrf"></form>')), '["input:csrf","textarea:a","select:b"]'); // names only, never values
 assert.strictEqual(findNote(''), null);
 
 // ---- unit map sanity (spot checks against Apartmentery list_units, 2026-12-10)

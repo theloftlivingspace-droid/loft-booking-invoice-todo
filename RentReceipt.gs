@@ -272,7 +272,7 @@ function processRentReceipts_(body, opts) {
         // verify the form really has a note field BEFORE anything is created (also in preview)
         const formHtml = _apartmenteryFetch_('/user/branch/' + RENT_RECEIPT_BRANCH_ID + '/unit/' + unitId + '/booking/' + found.bookingId +
           '/invoice/' + found.invoiceId + '/receipt/add', { method: 'get' }).getContentText();
-        if (!findReceiptNoteFieldName_(formHtml)) { res.reason = 'receipt_note_field_not_found'; return; }
+        if (!findReceiptNoteFieldName_(formHtml)) { res.reason = ('receipt_note_field_not_found; fields=' + listFormFieldNames_(formHtml).join(',')).substring(0, 400); return; }
       }
 
       if (mode === 'preview') { res.status = 'would_create'; res.bookingId = found.bookingId; res.invoiceId = found.invoiceId; return; }
