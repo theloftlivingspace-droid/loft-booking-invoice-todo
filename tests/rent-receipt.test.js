@@ -22,7 +22,7 @@ const html = `<html><head><title>apartmentery - อพาร์ทเม้น�
 <p>หมายเลขใบแจ้งหนี้ (Invoice Number) : <b>IVB051672612010028</b></p>
 <table><tr><td>รวมทั้งหมด (Total)</td><td><b>4,272.00</b></td></tr></table></body></html>`;
 const p = parse(html);
-assert.deepStrictEqual({ ...p }, { invoiceNo: 'IVB051672612010028', room: '310', total: 4272, looksPaid: false });
+assert.deepStrictEqual({ ...p }, { invoiceNo: 'IVB051672612010028', room: '310', total: 4272, dueDate: null, looksPaid: false });
 assert.strictEqual(parse('<html>not an invoice</html>'), null);
 assert.strictEqual(parse(''), null);
 assert.strictEqual(parse(html.replace('IVB051672612010028', 'XX')), null); // no invoice number -> unreadable
@@ -57,6 +57,32 @@ assert.strictEqual(su.addReceiptLink, true);
 assert.strictEqual(detect('').hasReceipt, false);
 assert.strictEqual(detect('<p>ดูใบเสร็จรับเงิน</p>').hasReceipt, true); // text only
 assert.ok(sp.receiptHrefs[0].includes('/receipt/#')); // ids masked in the report
+
+// ---- due date + current-cycle rule (two invoice sets can exist: Jan-7 and Feb-7)
+const realPage = `<meta property="og:title" content="ใบแจ้งหนี้ ห้อง 310 – 4,272.00 บาท"><body>ห้อง (Unit) : 310
+หมายเลขใบแจ้งหนี้ (Invoice Number) : IVB051672612010028
+วันที่ออกใบแจ้งหนี้ (Invoice Issue Date) : 01 ธ.ค. 2026
+กำหนดชำระเงิน (Payment Due Date) : 07 ธ.ค. 2026
+รวมทั้งหมด (Total) 4,272.00</body>`;
+assert.strictEqual(parse(realPage).dueDate, '2026-12-07');
+assert.strictEqual(parse(realPage.replace('07 ธ.ค. 2026', '07 ม.ค. 2570')).dueDate, '2027-01-07'); // พ.ศ.
+assert.strictEqual(parse(realPage.replace('07 ธ.ค. 2026', '07 xxx 2026')).dueDate, null);
+const cyc = ctx.rentInvoiceIsCurrentCycle_;
+assert.strictEqual(cyc('2027-01-07', '2027-01-02'), true);  // Jan set, paid 2 Jan
+assert.strictEqual(cyc('2027-02-07', '2027-01-02'), false); // Feb set issued early: not yet
+assert.strictEqual(cyc('2027-01-07', '2027-01-20'), true);  // overdue Jan invoice still current
+assert.strictEqual(cyc('2027-02-07', '2027-01-20'), false);
+assert.strictEqual(cyc('2027-02-07', '2027-01-25'), true);  // from ~25 Jan (+7d) the Feb invoice may be paid
+assert.strictEqual(cyc('2026-12-07', '2027-01-02'), true);  // older overdue invoice
+assert.strictEqual(cyc('2027-01-15', '2027-01-02'), true);  // other due days in the same month
+assert.strictEqual(cyc('2027-01-07', '2026-12-28'), true);  // paid before year end, invoice due in January
+assert.strictEqual(cyc(null, '2027-01-02'), false);
+assert.strictEqual(cyc('2027-01-07', 'bad'), false);
+const pg = { room: '310', total: 4272, looksPaid: false, invoiceNo: 'X', dueDate: '2027-02-07' };
+assert.strictEqual(evalRoom(room, pg, false, '2027-01-02').reason, 'invoice_not_current_cycle(due=2027-02-07)');
+assert.strictEqual(evalRoom(room, { ...pg, dueDate: null }, false, '2027-01-02').reason, 'due_date_unreadable');
+assert.strictEqual(evalRoom(room, { ...pg, dueDate: '2027-01-07' }, false, '2027-01-02').ok, true);
+assert.strictEqual(evalRoom(room, pg, false).ok, true); // old call shape (no paidDate) unchanged
 
 // ---- candidate invoices: same total, newest first, capped
 const pick = ctx.pickInvoiceCandidates_;

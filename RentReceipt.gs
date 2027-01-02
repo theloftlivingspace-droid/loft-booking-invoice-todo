@@ -120,6 +120,31 @@ function rentReceiptHostAllowed_(url) {
   return RENT_RECEIPT_ALLOWED_HOSTS_.indexOf(host) !== -1;
 }
 
+const RENT_THAI_MONTHS_ = { 'ม.ค.': 1, 'ก.พ.': 2, 'มี.ค.': 3, 'เม.ย.': 4, 'พ.ค.': 5, 'มิ.ย.': 6, 'ก.ค.': 7, 'ส.ค.': 8, 'ก.ย.': 9, 'ต.ค.': 10, 'พ.ย.': 11, 'ธ.ค.': 12 };
+
+/** "07","ม.ค.","2027" -> "2027-01-07" (Buddhist years >2400 converted); unknown month -> null. */
+function rentThaiDateToIso_(day, monthText, year) {
+  const mo = RENT_THAI_MONTHS_[String(monthText).trim()];
+  if (!mo) return null;
+  let y = Number(year);
+  if (y > 2400) y -= 543;
+  return y + '-' + ('0' + mo).slice(-2) + '-' + ('0' + Number(day)).slice(-2);
+}
+
+/**
+ * Invoices for the NEXT cycle can already exist (e.g. a Feb-7 set issued on 1 Jan next to the Jan-7 set).
+ * An invoice is the current one only if its due MONTH is not later than the month of (paid date + 7 days)
+ * (invoices are issued 7 days before the due date). Returns true when the invoice may be receipted now.
+ */
+function rentInvoiceIsCurrentCycle_(dueDateIso, paidDateIso) {
+  const due = String(dueDateIso || '').match(/^(\d{4})-(\d{2})-\d{2}$/);
+  const paid = String(paidDateIso || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!due || !paid) return false;
+  const limit = new Date(Date.UTC(Number(paid[1]), Number(paid[2]) - 1, Number(paid[3]) + 7));
+  const limitYm = limit.getUTCFullYear() * 100 + (limit.getUTCMonth() + 1);
+  return Number(due[1]) * 100 + Number(due[2]) <= limitYm;
+}
+
 /** Reads a public invoice page (html) -> { invoiceNo, room, total, looksPaid } or null. */
 function parseRentInvoicePublicPage_(html) {
   const raw = String(html || '');
@@ -131,6 +156,7 @@ function parseRentInvoicePublicPage_(html) {
   const tm = heading.match(/ใบแจ้งหนี้\s+ห้อง\s+(\S+)\s+[–-]\s+([\d,]+\.\d{2})\s*บาท/) || text.match(/ใบแจ้งหนี้\s+ห้อง\s+(\S+)\s+[–-]\s+([\d,]+\.\d{2})\s*บาท/);
   const roomMatch = text.match(/ห้อง\s*\(Unit\)\s*:\s*(\S+)/);
   const totalMatch = text.match(/รวมทั้งหมด\s*\(Total\)\s*([\d,]+\.\d{2})/);
+  const dueMatch = text.match(/กำหนดชำระเงิน\s*\(Payment Due Date\)\s*:\s*(\d{1,2})\s+(\S+)\s+(\d{4})/) || text.match(/กำหนดชำระ\s+(\d{1,2})\s+(\S+)\s+(\d{4})/);
   const room = (roomMatch && roomMatch[1]) || (tm && tm[1]) || null;
   const totalStr = (totalMatch && totalMatch[1]) || (tm && tm[2]) || null;
   if (!noMatch || !room || !totalStr) return null;
@@ -138,6 +164,7 @@ function parseRentInvoicePublicPage_(html) {
     invoiceNo: noMatch[1],
     room: String(room).trim(),
     total: parseFloat(totalStr.replace(/,/g, '')),
+    dueDate: dueMatch ? rentThaiDateToIso_(dueMatch[1], dueMatch[2], dueMatch[3]) : null,
     looksPaid: /ชำระแล้ว|ชำระครบ|\bPAID\b/i.test(text) || /ใบเสร็จรับเงิน\s*\(Receipt\)/i.test(titleMatch + ' ' + heading)
   };
 }
@@ -199,11 +226,15 @@ function pickInvoiceCandidates_(invoices, total, max) {
  * room = { roomNumber, invoiceLink, amount } as stored in the console.
  * Returns { ok:true } or { ok:false, reason }.
  */
-function evaluateRentRoom_(room, page, alreadyDone) {
+function evaluateRentRoom_(room, page, alreadyDone, paidDate) {
   if (!page) return { ok: false, reason: 'public_page_unreadable' };
   if (String(page.room) !== String(room.roomNumber)) return { ok: false, reason: 'room_mismatch(page=' + page.room + ')' };
   if (!(Math.abs(page.total - Number(room.amount)) < 1)) return { ok: false, reason: 'amount_mismatch(page=' + page.total + ', console=' + room.amount + ')' };
   if (page.looksPaid) return { ok: false, reason: 'invoice_already_paid' };
+  if (paidDate !== undefined) {
+    if (!page.dueDate) return { ok: false, reason: 'due_date_unreadable' };
+    if (!rentInvoiceIsCurrentCycle_(page.dueDate, paidDate)) return { ok: false, reason: 'invoice_not_current_cycle(due=' + page.dueDate + ')' };
+  }
   if (alreadyDone) return { ok: false, reason: 'already_receipted_by_this_system' };
   return { ok: true };
 }
@@ -271,8 +302,9 @@ function processRentReceipts_(body, opts) {
       if (!unitId) { res.reason = 'unknown_room'; return; }
       const page = rentReceiptFetchPublicPage_(room.invoiceLink);
       const doneKey = page ? 'rentReceipt:' + page.invoiceNo : null;
-      const verdict = evaluateRentRoom_(room, page, doneKey ? !!props.getProperty(doneKey) : false);
-      if (page) res.invoiceNo = page.invoiceNo;
+      const paidDate = /^\d{4}-\d{2}-\d{2}$/.test(String(body.paidDate || '')) ? body.paidDate : Utilities.formatDate(new Date(), 'Asia/Bangkok', 'yyyy-MM-dd');
+      const verdict = evaluateRentRoom_(room, page, doneKey ? !!props.getProperty(doneKey) : false, paidDate);
+      if (page) { res.invoiceNo = page.invoiceNo; res.dueDate = page.dueDate; }
       if (!verdict.ok) { res.reason = verdict.reason; return; }
 
       const found = rentReceiptFindInvoice_(unitId, page.invoiceNo, page.total);
