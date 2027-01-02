@@ -58,6 +58,16 @@ assert.strictEqual(detect('').hasReceipt, false);
 assert.strictEqual(detect('<p>ดูใบเสร็จรับเงิน</p>').hasReceipt, true); // text only
 assert.ok(sp.receiptHrefs[0].includes('/receipt/#')); // ids masked in the report
 
+// ---- candidate invoices: same total, newest first, capped
+const pick = ctx.pickInvoiceCandidates_;
+const many = []; for (let i = 1; i <= 20; i++) many.push({ invoiceId: String(1000 + i), amount: i % 2 ? 3848 : 100 });
+const picked = pick(many, 3848, 8);
+assert.strictEqual(picked.length, 8);
+assert.strictEqual(picked[0].invoiceId, '1019'); // newest matching first, even if the page lists oldest first
+assert.ok(picked.every(function (x) { return x.amount === 3848; }));
+assert.strictEqual(pick([], 100).length, 0);
+assert.strictEqual(pick(undefined, 100).length, 0);
+
 // ---- receipt note field on the add-receipt form (ApartmenteryClient.gs)
 const ctx2 = {}; vm.createContext(ctx2);
 vm.runInContext(fs.readFileSync(__dirname + '/../ApartmenteryClient.gs', 'utf8'), ctx2);

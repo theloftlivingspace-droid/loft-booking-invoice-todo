@@ -183,6 +183,18 @@ function detectReceiptSignals_(html) {
 }
 
 /**
+ * Which invoices of a booking to open to look for the invoice number:
+ * same total, NEWEST first (ids grow over time; the list page order is not guaranteed), at most `max`.
+ * Long-running tenants have dozens of invoices with the same total, so taking "the first few" misses the current one.
+ */
+function pickInvoiceCandidates_(invoices, total, max) {
+  return (invoices || [])
+    .filter(function (inv) { return Math.abs(Number(inv.amount) - total) < 1; })
+    .sort(function (a, b) { return Number(b.invoiceId) - Number(a.invoiceId); })
+    .slice(0, max || 8);
+}
+
+/**
  * Decides whether one room may get a receipt, from what the PUBLIC page says.
  * room = { roomNumber, invoiceLink, amount } as stored in the console.
  * Returns { ok:true } or { ok:false, reason }.
@@ -211,10 +223,11 @@ function rentReceiptFindInvoice_(unitId, invoiceNo, total) {
   if (bres.getResponseCode() !== 200) return { error: 'unit_booking_page_http_' + bres.getResponseCode() };
   const bookings = parseUnitBookingIds_(bres.getContentText()).slice(0, 3);
   if (!bookings.length) return { error: 'no_booking_found_for_unit' };
+  const seen = []; // per booking: "invoices on the list page / candidates opened"
   for (let i = 0; i < bookings.length; i++) {
-    const invoices = getExistingApartmenteryInvoices_(RENT_RECEIPT_BRANCH_ID, unitId, bookings[i].id)
-      .filter(function (inv) { return Math.abs(inv.amount - total) < 1; })
-      .slice(0, 4);
+    const all = getExistingApartmenteryInvoices_(RENT_RECEIPT_BRANCH_ID, unitId, bookings[i].id);
+    const invoices = pickInvoiceCandidates_(all, total, 8);
+    seen.push(all.length + '/' + invoices.length);
     for (let j = 0; j < invoices.length; j++) {
       const path = '/user/branch/' + RENT_RECEIPT_BRANCH_ID + '/unit/' + unitId + '/booking/' + bookings[i].id + '/invoice/' + invoices[j].invoiceId;
       const r = _apartmenteryFetch_(path, { method: 'get' });
@@ -223,7 +236,7 @@ function rentReceiptFindInvoice_(unitId, invoiceNo, total) {
       }
     }
   }
-  return { error: 'invoice_number_not_found_in_apartmentery' };
+  return { error: 'invoice_number_not_found_in_apartmentery(bookings=' + bookings.length + ', invoices/opened=' + seen.join(';') + ')' };
 }
 
 /* ---------- main entry ---------- */
