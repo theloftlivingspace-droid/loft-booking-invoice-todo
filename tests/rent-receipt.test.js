@@ -108,6 +108,11 @@ assert.strictEqual(dd('กำหนดชำระ 07/01/2570'), '2027-01-07');
 assert.strictEqual(dd('<td>วันที่ออก</td><td>01/01/2027</td>'), null); // issue date is not a due date
 assert.strictEqual(dd(''), null);
 
+// ---- compact field list for LINE
+const compact = ctx.compactFormFieldNames_;
+assert.strictEqual(JSON.stringify(compact(['input:paidDate', 'input:other1.desc', 'input:other1.price', 'input:other2.desc', 'input:other2.price', 'textarea:receiptNote', 'select:x', 'input:paidDate'])), '["paidDate","otherN.desc","otherN.price","textarea:receiptNote","select:x"]');
+assert.strictEqual(compact(undefined).length, 0);
+
 // ---- candidate invoices: same total, newest first, capped
 const pick = ctx.pickInvoiceCandidates_;
 const many = []; for (let i = 1; i <= 20; i++) many.push({ invoiceId: String(1000 + i), amount: i % 2 ? 3848 : 100 });
