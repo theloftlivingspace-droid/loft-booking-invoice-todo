@@ -1167,7 +1167,8 @@ function debugFetchInvoiceListHtml_(branchId, unitId, bookingId) {
  * @param {string} [paidDateStr] YYYY-MM-DD, defaults to today.
  * @param {string} [paymentMethod] '' | 'transfer' | 'cash' | 'card' | 'check'
  * @param {string} [customNote] receipt note (หมายเหตุ). undefined = branch default note (old behaviour);
- *   a string (even '') replaces the default. Throws BEFORE posting if the note field can't be found.
+ *   a string (even '') replaces the default. If the form has a note field the text goes there; if it has NONE (the current
+ *   Apartmentery form has no note field) useReceiptNote is simply left out (= unchecked), so the branch's standard note is not added.
  */
 function createApartmenteryReceipt(branchId, unitId, bookingId, invoiceId, paidDateStr, paymentMethod, customNote) {
   const paidDate = paidDateStr || Utilities.formatDate(new Date(), 'Asia/Bangkok', 'yyyy-MM-dd');
@@ -1199,8 +1200,8 @@ function createApartmenteryReceipt(branchId, unitId, bookingId, invoiceId, paidD
   };
   if (typeof customNote === 'string') {
     const noteField = findReceiptNoteFieldName_(html);
-    if (!noteField) throw new Error('receipt note field not found on the form for invoice ' + invoiceId + ' (nothing was created)');
-    payload[noteField] = customNote; // useReceiptNote left out = checkbox unchecked = use our note
+    if (noteField) payload[noteField] = customNote; // useReceiptNote left out = checkbox unchecked = use our note
+    // no note field on the form: leave useReceiptNote out as well (unchecked) -> no standard note
   } else {
     payload.useReceiptNote = 'true';
   }
