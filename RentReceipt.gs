@@ -221,6 +221,46 @@ function pickInvoiceCandidates_(invoices, total, max) {
     .slice(0, max || 8);
 }
 
+/** Public share code of an invoice found anywhere in a page ("…/i/AbCdEf123"), or null. */
+function extractInvoicePublicCode_(html) {
+  const m = String(html || '').match(/(?:apartmentery\.com|aprty\.co)\/i\/([A-Za-z0-9]{6,14})/);
+  return m ? m[1] : null;
+}
+
+/**
+ * Due date from an invoice DETAIL page (cookie session) by keyword, as "YYYY-MM-DD", or null.
+ * Accepts 2027-01-07, 07/01/2027 (dd/MM/yyyy, Buddhist years converted) and "07 ม.ค. 2027".
+ */
+function extractDueDateFromDetail_(html) {
+  const text = String(html || '').replace(/<script[\s\S]*?<\/script>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ');
+  const kw = /(กำหนดชำระเงิน|กำหนดชำระ|ครบกำหนด|Payment Due Date|Due Date|Due)/gi;
+  let k;
+  while ((k = kw.exec(text)) !== null) {
+    const after = text.substr(k.index + k[0].length, 60);
+    let m = after.match(/(\d{4})-(\d{2})-(\d{2})/);
+    if (m) return m[1] + '-' + m[2] + '-' + m[3];
+    m = after.match(/(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{4})/);
+    if (m) { let y = Number(m[3]); if (y > 2400) y -= 543; return y + '-' + ('0' + Number(m[2])).slice(-2) + '-' + ('0' + Number(m[1])).slice(-2); }
+    m = after.match(/(\d{1,2})\s+(\S+)\s+(\d{4})/);
+    if (m) { const iso = rentThaiDateToIso_(m[1], m[2], m[3]); if (iso) return iso; }
+  }
+  return null;
+}
+
+/**
+ * From a booking's recent invoices pick the one to receipt for the current cycle:
+ * the LATEST due date that is still <= the cycle limit (see rentInvoiceIsCurrentCycle_), ignoring invoices without a readable due date.
+ * items: [{ invoiceId, invoiceNo, dueDate, hasReceipt }] -> item or null.
+ */
+function pickCurrentCycleInvoice_(items, paidDateIso) {
+  let best = null;
+  (items || []).forEach(function (it) {
+    if (!it || !it.dueDate || !rentInvoiceIsCurrentCycle_(it.dueDate, paidDateIso)) return;
+    if (!best || it.dueDate > best.dueDate || (it.dueDate === best.dueDate && Number(it.invoiceId) > Number(best.invoiceId))) best = it;
+  });
+  return best;
+}
+
 /**
  * Decides whether one room may get a receipt, from what the PUBLIC page says.
  * room = { roomNumber, invoiceLink, amount } as stored in the console.
@@ -270,6 +310,46 @@ function rentReceiptFindInvoice_(unitId, invoiceNo, total) {
   return { error: 'invoice_number_not_found_in_apartmentery(bookings=' + bookings.length + ', invoices/opened=' + seen.join(';') + ')' };
 }
 
+/**
+ * The console link points at another cycle's invoice (e.g. the Feb-7 set issued early). Look at the room's
+ * newest invoices and pick the one due in the current cycle. Returns { bookingId, invoiceId, invoiceNo, dueDate,
+ * signals, total } or { error }.
+ */
+function rentReceiptFindCurrentCycleInvoice_(unitId, paidDateIso) {
+  const bres = _apartmenteryFetch_('/user/branch/' + RENT_RECEIPT_BRANCH_ID + '/unit/' + unitId + '/booking', { method: 'get' });
+  if (bres.getResponseCode() !== 200) return { error: 'unit_booking_page_http_' + bres.getResponseCode() };
+  const bookings = parseUnitBookingIds_(bres.getContentText()).slice(0, 2);
+  if (!bookings.length) return { error: 'no_booking_found_for_unit' };
+  const diag = [];
+  for (let i = 0; i < bookings.length; i++) {
+    const all = getExistingApartmenteryInvoices_(RENT_RECEIPT_BRANCH_ID, unitId, bookings[i].id)
+      .sort(function (a, b) { return Number(b.invoiceId) - Number(a.invoiceId); })
+      .slice(0, 10);
+    const items = [];
+    all.forEach(function (inv) {
+      const path = '/user/branch/' + RENT_RECEIPT_BRANCH_ID + '/unit/' + unitId + '/booking/' + bookings[i].id + '/invoice/' + inv.invoiceId;
+      const r = _apartmenteryFetch_(path, { method: 'get' });
+      if (r.getResponseCode() !== 200) return;
+      const html = r.getContentText();
+      let due = null, no = null, total = Number(inv.amount);
+      const code = extractInvoicePublicCode_(html);
+      if (code) {
+        try {
+          const pub = rentReceiptFetchPublicPage_('https://apartmentery.com/i/' + code);
+          if (pub) { due = pub.dueDate; no = pub.invoiceNo; total = pub.total; }
+        } catch (e) { /* fall back to the detail page */ }
+      }
+      if (!due) due = extractDueDateFromDetail_(html);
+      const sig = detectReceiptSignals_(html);
+      items.push({ invoiceId: inv.invoiceId, invoiceNo: no, dueDate: due, total: total, hasReceipt: sig.hasReceipt, signals: sig, bookingId: bookings[i].id });
+    });
+    diag.push(all.length + '/' + items.length + '/' + items.filter(function (x) { return x.dueDate; }).length);
+    const best = pickCurrentCycleInvoice_(items, paidDateIso);
+    if (best) return { bookingId: best.bookingId, invoiceId: best.invoiceId, invoiceNo: best.invoiceNo, dueDate: best.dueDate, signals: best.signals, total: best.total };
+  }
+  return { error: 'current_cycle_invoice_not_found(invoices/opened/withDue=' + diag.join(';') + ')' };
+}
+
 /* ---------- main entry ---------- */
 
 /**
@@ -305,10 +385,19 @@ function processRentReceipts_(body, opts) {
       const paidDate = /^\d{4}-\d{2}-\d{2}$/.test(String(body.paidDate || '')) ? body.paidDate : Utilities.formatDate(new Date(), 'Asia/Bangkok', 'yyyy-MM-dd');
       const verdict = evaluateRentRoom_(room, page, doneKey ? !!props.getProperty(doneKey) : false, paidDate);
       if (page) { res.invoiceNo = page.invoiceNo; res.dueDate = page.dueDate; }
-      if (!verdict.ok) { res.reason = verdict.reason; return; }
-
-      const found = rentReceiptFindInvoice_(unitId, page.invoiceNo, page.total);
-      if (found.error) { res.reason = found.error; return; }
+      let found;
+      if (!verdict.ok && /^invoice_not_current_cycle/.test(verdict.reason)) {
+        // the console link is another cycle's invoice (e.g. the Feb-7 set): use the room's invoice due in the current cycle
+        found = rentReceiptFindCurrentCycleInvoice_(unitId, paidDate);
+        if (found.error) { res.reason = verdict.reason + '; ' + found.error; return; }
+        if (Math.abs(found.total - Number(room.amount)) >= 1) { res.reason = 'current_cycle_invoice_amount_differs(' + found.total + ' vs console ' + room.amount + ')'; return; }
+        res.switchedFrom = res.invoiceNo; res.invoiceNo = found.invoiceNo || null; res.dueDate = found.dueDate;
+        if (found.invoiceNo && props.getProperty('rentReceipt:' + found.invoiceNo)) { res.reason = 'already_receipted_by_this_system'; return; }
+      } else if (!verdict.ok) { res.reason = verdict.reason; return; }
+      else {
+        found = rentReceiptFindInvoice_(unitId, page.invoiceNo, page.total);
+        if (found.error) { res.reason = found.error; return; }
+      }
       if (found.signals) res.signals = found.signals;
       if (found.signals && found.signals.hasReceipt) { res.reason = 'invoice_already_has_receipt'; return; }
 
@@ -323,7 +412,7 @@ function processRentReceipts_(body, opts) {
       if (mode === 'preview') { res.status = 'would_create'; res.bookingId = found.bookingId; res.invoiceId = found.invoiceId; return; }
 
       const made = createApartmenteryReceipt(RENT_RECEIPT_BRANCH_ID, unitId, found.bookingId, found.invoiceId, body.paidDate, body.method || 'transfer', note);
-      props.setProperty(doneKey, JSON.stringify({ receiptId: made.receiptId, paymentId: body.paymentId || null, at: new Date().toISOString() }));
+      props.setProperty('rentReceipt:' + (res.invoiceNo || (page && page.invoiceNo) || found.invoiceId), JSON.stringify({ receiptId: made.receiptId, paymentId: body.paymentId || null, at: new Date().toISOString() }));
       res.status = 'created';
       res.receiptId = made.receiptId;
     } catch (err) {
