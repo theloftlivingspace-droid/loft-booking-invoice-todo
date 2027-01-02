@@ -108,6 +108,17 @@ assert.strictEqual(dd('กำหนดชำระ 07/01/2570'), '2027-01-07');
 assert.strictEqual(dd('<td>วันที่ออก</td><td>01/01/2027</td>'), null); // issue date is not a due date
 assert.strictEqual(dd(''), null);
 
+// ---- a public page is only trusted for the invoice it really belongs to
+assert.strictEqual(JSON.stringify(ctx.extractAllInvoicePublicCodes_('a apartmentery.com/i/AAAAAA1 b aprty.co/i/BBBBBB2 c apartmentery.com/i/AAAAAA1')), '["AAAAAA1","BBBBBB2"]');
+assert.strictEqual(ctx.firstInvoiceNoInPage_('x IVB051672701010052 y IVB051672701010051'), 'IVB051672701010052');
+assert.strictEqual(ctx.firstInvoiceNoInPage_('none'), null);
+const matches = ctx.publicPageMatchesInvoice_;
+const detailHtml = 'หมายเลข IVB051672701010052 ... IVB051672701010051 (copy)';
+assert.strictEqual(matches({ invoiceNo: 'IVB051672701010052', total: 4826 }, detailHtml, 4826), true);
+assert.strictEqual(matches({ invoiceNo: 'IVB051672701010051', total: 4826 }, detailHtml, 4826), false); // another invoice's page (same total!)
+assert.strictEqual(matches({ invoiceNo: 'IVB051672701010052', total: 5178 }, detailHtml, 4826), false); // total differs
+assert.strictEqual(matches(null, detailHtml, 4826), false);
+
 // ---- compact field list for LINE
 const compact = ctx.compactFormFieldNames_;
 assert.strictEqual(JSON.stringify(compact(['input:paidDate', 'input:other1.desc', 'input:other1.price', 'input:other2.desc', 'input:other2.price', 'textarea:receiptNote', 'select:x', 'input:paidDate'])), '["paidDate","otherN.desc","otherN.price","textarea:receiptNote","select:x"]');
