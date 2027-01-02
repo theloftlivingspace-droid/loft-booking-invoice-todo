@@ -238,6 +238,31 @@ function extractInvoicePublicCode_(html) {
   return m ? m[1] : null;
 }
 
+/** All distinct public share codes found in a page (order kept, max 5). */
+function extractAllInvoicePublicCodes_(html) {
+  const re = /(?:apartmentery\.com|aprty\.co)\/i\/([A-Za-z0-9]{6,14})/g;
+  const out = [];
+  let m;
+  while ((m = re.exec(String(html || ''))) !== null) { if (out.indexOf(m[1]) === -1) out.push(m[1]); }
+  return out.slice(0, 5);
+}
+
+/** First invoice number that appears in a page (a detail page shows its own number first), or null. */
+function firstInvoiceNoInPage_(html) {
+  const m = String(html || '').match(/\b(IV[A-Z]{0,3}\d{10,})\b/);
+  return m ? m[1] : null;
+}
+
+/**
+ * A public page may be used for an invoice only if it is really that invoice:
+ * its invoice number is the first one on the detail page AND its total equals the total on the list row.
+ */
+function publicPageMatchesInvoice_(pub, detailHtml, listTotal) {
+  if (!pub || !pub.invoiceNo) return false;
+  if (firstInvoiceNoInPage_(detailHtml) !== pub.invoiceNo) return false;
+  return Math.abs(Number(pub.total) - Number(listTotal)) < 1;
+}
+
 /**
  * Due date from an invoice DETAIL page (cookie session) by keyword, as "YYYY-MM-DD", or null.
  * Accepts 2027-01-07, 07/01/2027 (dd/MM/yyyy, Buddhist years converted) and "07 ม.ค. 2027".
@@ -342,13 +367,15 @@ function rentReceiptFindCurrentCycleInvoice_(unitId, paidDateIso) {
       const r = _apartmenteryFetch_(path, { method: 'get' });
       if (r.getResponseCode() !== 200) return;
       const html = r.getContentText();
-      let due = null, no = null, total = Number(inv.amount);
-      const code = extractInvoicePublicCode_(html);
-      if (code) {
+      const listTotal = Number(inv.amount);
+      let due = null, no = firstInvoiceNoInPage_(html), total = listTotal;
+      const codes = extractAllInvoicePublicCodes_(html);
+      for (let c = 0; c < Math.min(codes.length, 3) && !due; c++) {
         try {
-          const pub = rentReceiptFetchPublicPage_('https://apartmentery.com/i/' + code);
-          if (pub) { due = pub.dueDate; no = pub.invoiceNo; total = pub.total; }
-        } catch (e) { /* fall back to the detail page */ }
+          const pub = rentReceiptFetchPublicPage_('https://apartmentery.com/i/' + codes[c]);
+          // never trust a page just because the code is on the detail page (it may be another invoice's link)
+          if (publicPageMatchesInvoice_(pub, html, listTotal)) { due = pub.dueDate; no = pub.invoiceNo; }
+        } catch (e) { /* try the next code / fall back to the detail page text */ }
       }
       if (!due) due = extractDueDateFromDetail_(html);
       const sig = detectReceiptSignals_(html);
