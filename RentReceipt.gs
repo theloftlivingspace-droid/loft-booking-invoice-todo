@@ -221,6 +221,17 @@ function pickInvoiceCandidates_(invoices, total, max) {
     .slice(0, max || 8);
 }
 
+/** Shorter field list for LINE: drops the "input:" prefix and collapses otherN.desc/price (7 extra-charge rows). */
+function compactFormFieldNames_(names) {
+  const out = [], seen = {};
+  (names || []).forEach(function (n) {
+    let x = String(n).replace(/^input:/, '');
+    x = x.replace(/^other\d+\.(desc|price)$/, 'otherN.$1');
+    if (!seen[x]) { seen[x] = true; out.push(x); }
+  });
+  return out;
+}
+
 /** Public share code of an invoice found anywhere in a page ("…/i/AbCdEf123"), or null. */
 function extractInvoicePublicCode_(html) {
   const m = String(html || '').match(/(?:apartmentery\.com|aprty\.co)\/i\/([A-Za-z0-9]{6,14})/);
@@ -406,7 +417,7 @@ function processRentReceipts_(body, opts) {
         // verify the form really has a note field BEFORE anything is created (also in preview)
         const formHtml = _apartmenteryFetch_('/user/branch/' + RENT_RECEIPT_BRANCH_ID + '/unit/' + unitId + '/booking/' + found.bookingId +
           '/invoice/' + found.invoiceId + '/receipt/add', { method: 'get' }).getContentText();
-        if (!findReceiptNoteFieldName_(formHtml)) { res.reason = ('receipt_note_field_not_found; fields=' + listFormFieldNames_(formHtml).join(',')).substring(0, 400); return; }
+        if (!findReceiptNoteFieldName_(formHtml)) { res.reason = ('receipt_note_field_not_found; fields=' + compactFormFieldNames_(listFormFieldNames_(formHtml)).join(',')).substring(0, 800); return; }
       }
 
       if (mode === 'preview') { res.status = 'would_create'; res.bookingId = found.bookingId; res.invoiceId = found.invoiceId; return; }
