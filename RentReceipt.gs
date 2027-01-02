@@ -414,10 +414,10 @@ function processRentReceipts_(body, opts) {
 
       const note = typeof room.note === 'string' ? room.note.substring(0, 500) : undefined;
       if (note !== undefined) {
-        // verify the form really has a note field BEFORE anything is created (also in preview)
+        // report whether the form has a note field (it currently has none: then the note is left blank, not the branch default)
         const formHtml = _apartmenteryFetch_('/user/branch/' + RENT_RECEIPT_BRANCH_ID + '/unit/' + unitId + '/booking/' + found.bookingId +
           '/invoice/' + found.invoiceId + '/receipt/add', { method: 'get' }).getContentText();
-        if (!findReceiptNoteFieldName_(formHtml)) { res.reason = ('receipt_note_field_not_found; fields=' + compactFormFieldNames_(listFormFieldNames_(formHtml)).join(',')).substring(0, 800); return; }
+        res.noteField = findReceiptNoteFieldName_(formHtml) || 'none(note left blank)';
       }
 
       if (mode === 'preview') { res.status = 'would_create'; res.bookingId = found.bookingId; res.invoiceId = found.invoiceId; return; }
