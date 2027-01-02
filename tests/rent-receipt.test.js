@@ -84,6 +84,30 @@ assert.strictEqual(evalRoom(room, { ...pg, dueDate: null }, false, '2027-01-02')
 assert.strictEqual(evalRoom(room, { ...pg, dueDate: '2027-01-07' }, false, '2027-01-02').ok, true);
 assert.strictEqual(evalRoom(room, pg, false).ok, true); // old call shape (no paidDate) unchanged
 
+// ---- pick the current-cycle invoice among a room's recent invoices (Jan-7 vs Feb-7 sets)
+const pickCur = ctx.pickCurrentCycleInvoice_;
+const items = [
+  { invoiceId: '3042142', dueDate: '2027-02-07', hasReceipt: false },  // Feb set, issued early (lower id!)
+  { invoiceId: '3042218', dueDate: '2027-01-07', hasReceipt: false },  // Jan set
+  { invoiceId: '2996300', dueDate: '2026-12-07', hasReceipt: true },
+  { invoiceId: '3000000', dueDate: null, hasReceipt: false },
+];
+assert.strictEqual(pickCur(items, '2027-01-02').invoiceId, '3042218'); // Jan 7, not Feb 7
+assert.strictEqual(pickCur(items, '2027-01-28').invoiceId, '3042142'); // from ~25 Jan the Feb invoice is the current one
+assert.strictEqual(pickCur([{ invoiceId: '1', dueDate: '2027-02-07' }], '2027-01-02'), null);
+assert.strictEqual(pickCur([], '2027-01-02'), null);
+assert.strictEqual(pickCur(undefined, '2027-01-02'), null);
+assert.strictEqual(ctx.extractInvoicePublicCode_('<a href="https://apartmentery.com/i/Oee8qWoZX">x</a>'), 'Oee8qWoZX');
+assert.strictEqual(ctx.extractInvoicePublicCode_('copy https://aprty.co/i/aGGMgyajn'), 'aGGMgyajn');
+assert.strictEqual(ctx.extractInvoicePublicCode_('nothing'), null);
+const dd = ctx.extractDueDateFromDetail_;
+assert.strictEqual(dd('<td>วันครบกำหนด</td><td>07/01/2027</td>'), '2027-01-07');
+assert.strictEqual(dd('<span>กำหนดชำระ</span> 07 ม.ค. 2027'), '2027-01-07');
+assert.strictEqual(dd('Due Date: 2027-01-07'), '2027-01-07');
+assert.strictEqual(dd('กำหนดชำระ 07/01/2570'), '2027-01-07');
+assert.strictEqual(dd('<td>วันที่ออก</td><td>01/01/2027</td>'), null); // issue date is not a due date
+assert.strictEqual(dd(''), null);
+
 // ---- candidate invoices: same total, newest first, capped
 const pick = ctx.pickInvoiceCandidates_;
 const many = []; for (let i = 1; i <= 20; i++) many.push({ invoiceId: String(1000 + i), amount: i % 2 ? 3848 : 100 });
