@@ -464,3 +464,28 @@ function initRentReceiptSecret() {
   props.setProperty('RENT_RECEIPT_SECRET', secret);
   Logger.log('RENT_RECEIPT_SECRET created. Copy it to Render (env RENT_RECEIPT_SECRET). Do not paste it in chat: ' + secret);
 }
+
+/**
+ * Run from the Apps Script editor (no need to type anything in Project Settings):
+ *  - enableRentReceiptCreate():  allows the web app to create receipts for real (Script Property RENT_RECEIPT_ALLOW_CREATE=true).
+ *    hotel-line-bot must ALSO have RENT_RECEIPT_MODE=create, otherwise nothing is created.
+ *  - disableRentReceiptCreate(): back to preview only.
+ *  - rentReceiptStatus():        shows the current settings in the log (never prints the secret).
+ */
+function enableRentReceiptCreate() {
+  PropertiesService.getScriptProperties().setProperty('RENT_RECEIPT_ALLOW_CREATE', 'true');
+  Logger.log('RENT_RECEIPT_ALLOW_CREATE = true. Receipts are created for real once hotel-line-bot runs with RENT_RECEIPT_MODE=create.');
+  rentReceiptStatus();
+}
+
+function disableRentReceiptCreate() {
+  PropertiesService.getScriptProperties().deleteProperty('RENT_RECEIPT_ALLOW_CREATE');
+  Logger.log('RENT_RECEIPT_ALLOW_CREATE removed: preview only.');
+  rentReceiptStatus();
+}
+
+function rentReceiptStatus() {
+  const props = PropertiesService.getScriptProperties();
+  Logger.log('RENT_RECEIPT_ALLOW_CREATE = ' + (props.getProperty('RENT_RECEIPT_ALLOW_CREATE') || '(not set)'));
+  Logger.log('RENT_RECEIPT_SECRET is ' + (props.getProperty('RENT_RECEIPT_SECRET') ? 'set' : 'NOT set'));
+}
